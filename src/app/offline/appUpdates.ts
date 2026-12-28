@@ -20,6 +20,8 @@ const firstRetryMs = 60 * 1000;
 const requestTimeoutMs = 20 * 1000;
 // Browsers stop an install that takes too long, after 5 minutes in Chrome
 const installTimeoutMs = 6 * 60 * 1000;
+// Firefox stops an install after 1 minute, unless the worker gets messages
+const keepInstallingMs = 15 * 1000;
 const workerReplyTimeoutMs = 3000;
 // The new worker normally takes over at once. But if the old one is busy at
 // that moment, Chrome first waits until it has been idle for 30 seconds.
@@ -94,10 +96,17 @@ function getWorkerBuildId(worker: ServiceWorker): Promise<string | undefined> {
 // Wait until a worker has stored its build
 function waitForInstall(worker: ServiceWorker): Promise<void> {
     return new Promise((resolve, reject) => {
+        const keepInstalling = setInterval(
+            () => worker.postMessage('keep-installing'), keepInstallingMs
+        );
         const onStateChange = () => {
+            if (worker.state === 'installing') {
+                return;
+            }
+            clearInterval(keepInstalling);
             if (worker.state === 'redundant') {
                 reject(new Error('The new version could not be stored'));
-            } else if (worker.state !== 'installing') {
+            } else {
                 resolve();
             }
         };

@@ -419,6 +419,43 @@ describe('App state', () => {
             expect(JSON.parse(window.localStorage.getItem(key) as string).chartParametersStore.title).toBe('This tab');
         });
 
+        test('Leaves what is saved alone once the editor is closed, also when it is newer', () => {
+            const persistence = startLocalStoragePersistence(pinia);
+            ({ stop } = persistence);
+            useChartParametersStore(pinia).setTitle('This tab');
+            // Within the 2 seconds
+            persistence.closeSession();
+            expect(JSON.parse(window.localStorage.getItem(key) as string).chartParametersStore.title).toBe('This tab');
+            expect(useAppStatusStore(pinia).sessionReady).toBe(false);
+
+            window.localStorage.setItem(key, '{"other":"tab"}');
+            expect(persistence.saveSession()).toBe(true);
+            window.dispatchEvent(new Event('pagehide'));
+            vi.advanceTimersByTime(2000);
+            expect(window.localStorage.getItem(key)).toBe('{"other":"tab"}');
+        });
+
+        test('Closing the editor without changes does not save', () => {
+            const persistence = startLocalStoragePersistence(pinia);
+            ({ stop } = persistence);
+            persistence.closeSession();
+            expect(setItem).not.toHaveBeenCalled();
+            expect(useAppStatusStore(pinia).sessionReady).toBe(false);
+        });
+
+        test('Keeps the session in the stores when the editor is closed and saving fails', () => {
+            const persistence = startLocalStoragePersistence(pinia);
+            ({ stop } = persistence);
+            vi.spyOn(console, 'error').mockImplementation(() => void 0);
+            setItem.mockImplementation(() => {
+                throw new DOMException('Full', 'QuotaExceededError');
+            });
+            useChartParametersStore(pinia).setTitle('Too big');
+            persistence.closeSession();
+            expect(useAppStatusStore(pinia).sessionReady).toBe(true);
+            expect(useAppStatusStore(pinia).saveFailed).toBe(true);
+        });
+
         test('Never saves while the stores do not hold a whole session', () => {
             const persistence = startLocalStoragePersistence(pinia);
             ({ stop } = persistence);

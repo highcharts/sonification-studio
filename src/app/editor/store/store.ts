@@ -73,6 +73,12 @@ export interface LocalStoragePersistence {
      * false if saving fails.
      */
     saveSession(): boolean;
+    /**
+     * Call this when the user has left the editor: saves the last changes.
+     * From then on the session is the one that is saved, as another tab can
+     * save a newer one. If saving fails, it is still the one in the stores.
+     */
+    closeSession(): void;
     /** Stop saving, and drop a pending save */
     stop(): void;
 }
@@ -141,6 +147,11 @@ export function startLocalStoragePersistence(pinia: Pinia): LocalStoragePersiste
 
     return {
         saveSession,
+        closeSession() {
+            if (!hasUnsavedChanges || saveSession()) {
+                appStatus.setSessionReady(false);
+            }
+        },
         stop() {
             unsubscribers.forEach(unsubscribe => unsubscribe());
             document.removeEventListener('visibilitychange', onVisibilityChange);

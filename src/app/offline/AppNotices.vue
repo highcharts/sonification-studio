@@ -43,14 +43,14 @@
                 {{ updateText }}
             </p>
             <SEButton
-                v-if="updateText"
+                v-if="hasUpdateButtons"
                 dark
                 @click="$emit('update')"
             >
                 Update now
             </SEButton>
             <SEButton
-                v-if="updateText"
+                v-if="hasUpdateButtons"
                 @click="dismissedBuildId = appStatusStore.updateBuildId"
             >
                 Later
@@ -96,6 +96,9 @@ export default defineComponent({
             return saveFailed ?
                 'A new version of the app is ready. Save your project to a file before you update.' :
                 'A new version of the app is ready. Updating reloads the page and keeps your work.';
+        },
+        hasUpdateButtons(): boolean {
+            return !!this.updateText && !this.appStatusStore.isUpdating;
         }
     },
     watch: {
@@ -111,8 +114,8 @@ export default defineComponent({
                 this.moveFocusFrom(this.$refs.saveFailed as HTMLElement);
             }
         },
-        updateText(text: string) {
-            if (!text) {
+        hasUpdateButtons(hasButtons: boolean) {
+            if (!hasButtons) {
                 this.moveFocusFrom(this.$refs.update as HTMLElement);
             }
         }
@@ -134,7 +137,8 @@ export default defineComponent({
                 const { focusedBefore } = this;
                 const button = (this.$refs.notices as HTMLElement).querySelector('button');
                 for (const target of [button, focusedBefore, document.getElementById('initialFocusElement')]) {
-                    target?.focus();
+                    // The user may be reading, far from where the focus was
+                    target?.focus({ preventScroll: target !== button });
                     // An element that is hidden or gone does not get the focus
                     if (target && document.activeElement === target) {
                         break;
@@ -163,6 +167,9 @@ export default defineComponent({
         z-index: 900;
         bottom: 0;
         left: 0;
+        // The window's, also when the page is wider
+        width: 100vw;
+        max-width: 100%;
         max-height: 50vh;
         overflow: auto;
         display: flex;
@@ -201,5 +208,11 @@ export default defineComponent({
 
     .save-failed.shown {
         background-color: @red-9;
+    }
+
+    @media print {
+        .app-notices {
+            display: none;
+        }
     }
 </style>

@@ -8,10 +8,12 @@ const minute = 60 * 1000;
 class FakeWorker extends EventTarget {
     state = 'installing';
     skipWaitingRequested = false;
+    messages: string[] = [];
     constructor(public buildId?: string) {
         super();
     }
     postMessage(data: string, ports: MessagePort[] = []) {
+        this.messages.push(data);
         if (data === 'build-id' && this.buildId) {
             // Replies as a worker does, but at once, for the fake timers
             const port = ports[0] as unknown as FakePort;
@@ -336,6 +338,21 @@ describe('startAppUpdates', () => {
         expect(status().updateBuildId).toBeNull();
     });
 
+    test('Keeps Firefox from stopping a slow install', async () => {
+        const worker = new FakeWorker('aaa');
+        container.register = vi.fn(async () => {
+            registration = new FakeRegistration();
+            registration.installing = worker;
+            return registration;
+        });
+        updates = startAppUpdates(pinia, reload);
+        await vi.advanceTimersByTimeAsync(50 * 1000);
+        expect(worker.messages.filter((message) => message === 'keep-installing')).toHaveLength(3);
+        worker.setState('installed');
+        await vi.advanceTimersByTimeAsync(60 * 1000);
+        expect(worker.messages.filter((message) => message === 'keep-installing')).toHaveLength(3);
+    });
+
     describe('When the connection stalls', () => {
         test.each(['./version.json', './sw.js'])('Gives up on %s, and tries again later', async (url) => {
             stalled = url;
@@ -366,6 +383,10 @@ describe('startAppUpdates', () => {
             window.dispatchEvent(new Event('online'));
             await vi.advanceTimersByTimeAsync(19 * 1000 + 200);
             expect(status().availableOffline).toBe(true);
+            // Only once
+            const checks = fetchMock.mock.calls.length;
+            await vi.advanceTimersByTimeAsync(30 * minute);
+            expect(fetchMock).toHaveBeenCalledTimes(checks);
         });
     });
 

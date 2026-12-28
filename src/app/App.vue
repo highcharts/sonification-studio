@@ -23,4 +23,10 @@ export default defineComponent({
         width: 100%;
         height: 100%;
     }
+
+    /* As wide as the editor, which can be wider than the window: the notices
+       only stay in view within this element */
+    .app-container:has(> .editor-container) {
+        min-width: min-content;
+    }
 </style>

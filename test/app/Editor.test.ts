@@ -67,7 +67,7 @@ describe('Editor.vue: initStore', () => {
         expect(console.log).not.toHaveBeenCalled();
     });
 
-    test('Keeps the session when the user comes back to the editor, also if it is not saved', () => {
+    test('Keeps a session that could not be saved when the user comes back to the editor', () => {
         vi.stubEnv('DEV', false);
         mountEditor();
         expect(useAppStatusStore(pinia).sessionReady).toBe(true);
@@ -82,6 +82,30 @@ describe('Editor.vue: initStore', () => {
 
         expect(useChartParametersStore(pinia).title).toBe('Not saved');
         expect(useDataStore(pinia).tableRowData).toEqual([{ A: 'x', B: 'y' }, { A: '1', B: '2' }]);
+        expect(useAppStatusStore(pinia).sessionReady).toBe(true);
+    });
+
+    test('Opens what is saved, not what the stores have, when the session was closed', () => {
+        vi.stubEnv('DEV', false);
+        mountEditor();
+        useChartParametersStore(pinia).setTitle('Older');
+        useAppStatusStore(pinia).setSessionReady(false);
+        wrapper?.unmount();
+        window.localStorage.setItem(currentKey, masterLocalStorageJSON);
+        mountEditor();
+        expect(useChartParametersStore(pinia).title).toBe('Fixture Chart Title');
+    });
+
+    test('Opens when the browser blocks the storage', () => {
+        vi.stubEnv('DEV', false);
+        vi.spyOn(console, 'error').mockImplementation(() => void 0);
+        const storage = vi.spyOn(window, 'localStorage', 'get').mockImplementation(() => {
+            throw new DOMException('Access is denied for this document.', 'SecurityError');
+        });
+        mountEditor();
+        storage.mockRestore();
+        expect(useDataStore(pinia).tableRowData).toEqual(placeholderRows());
+        // The app tries to save the next change, and tells when that fails
         expect(useAppStatusStore(pinia).sessionReady).toBe(true);
     });
 

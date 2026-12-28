@@ -42,12 +42,12 @@ export default defineComponent({
         ...mapStores(useDataStore, useViewStore, useAppStatusStore),
     },
     created() {
-        // Back in the editor from another page of the app: the stores still
-        // have the session. What is saved can be older, if saving fails, or
-        // another tab's. Kept here, as the grid resets the data when mounted.
+        // Back in the editor from another page of the app, and the session
+        // could not be saved: only the stores have it. Get it from them now,
+        // as the grid resets the data when it is mounted.
         this.sessionJSON = this.appStatusStore.sessionReady ?
             JSON.stringify(getAppState(this.$pinia)) :
-            window.localStorage.getItem(storageKey + '-' + storageRevision);
+            this.getSavedSession();
         this.appStatusStore.setSessionReady(false);
     },
     mounted() {
@@ -59,8 +59,18 @@ export default defineComponent({
         this.initStore();
     },
     methods: {
+        getSavedSession(): string | null {
+            try {
+                this.clearOldStorageRevisions();
+                return window.localStorage.getItem(storageKey + '-' + storageRevision);
+            } catch (e) {
+                // The user can block it in the browser's settings
+                console.error('Could not read what is saved in the browser:', e);
+                return null;
+            }
+        },
+
         initStore() {
-            this.clearOldStorageRevisions();
             const stateJSON = this.sessionJSON;
             this.sessionJSON = null;
             const isDev = import.meta.env.DEV;

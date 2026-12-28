@@ -190,39 +190,76 @@ describe('The service worker', () => {
             await expect(startWorker('aaa', []).install()).rejects.toThrow('build aaa');
         });
 
-        test('Gives up on a download that stalls, not on one that is slow', async () => {
-            vi.useFakeTimers();
-            // Sends a part every 20 seconds, then stops or ends
-            const slowFile = (ends: boolean) => () => {
-                let parts = 0;
+        describe('On a slow connection', () => {
+            // A file with the given parts, each this long after the one
+            // before it, or that stalls if there are none left to send
+            const slowFile = (url: string, partsMs: number[], ends = true) => () => {
+                const waits = [...partsMs];
                 return new Response(new ReadableStream({
                     async pull(controller) {
-                        const { signal } = options[requests.at(-1) as string]!;
+                        const { signal } = Object.entries(options)
+                            .filter(([requested]) => requested.startsWith(url)).at(-1)![1]!;
                         await new Promise((resolve, reject) => {
                             signal!.addEventListener('abort', () => reject(new Error('Aborted')));
-                            if (parts < 4) {
-                                setTimeout(resolve, 20000);
+                            if (waits.length) {
+                                setTimeout(resolve, waits.shift());
                             }
                         });
-                        if (++parts === 4 && ends) {
+                        controller.enqueue(new TextEncoder().encode('x'));
+                        if (!waits.length && ends) {
                             controller.close();
-                        } else {
-                            controller.enqueue(new TextEncoder().encode('x'));
                         }
                     }
                 }), { headers: { 'Content-Type': 'image/x-icon' } });
             };
-            server = { [app]: server[app], [app + 'favicon.ico']: slowFile(true) };
-            const slow = startWorker('aaa', ['favicon.ico']).install();
-            await vi.advanceTimersByTimeAsync(81000);
-            await slow;
-            expect((await caches.open(cacheName('aaa'))).entries.size).toBe(2);
+            const large = app + 'large.ico', small = app + 'small.ico';
+            const install = (files: string[]) => {
+                const result = { state: 'installing' };
+                startWorker('aaa', files).install().then(
+                    () => result.state = 'installed', () => result.state = 'failed'
+                );
+                return result;
+            };
+            const stored = async () => [...(await caches.open(cacheName('aaa'))).entries.keys()];
 
-            caches.all.clear();
-            server[app + 'favicon.ico'] = slowFile(false);
-            const stalled = startWorker('aaa', ['favicon.ico']).install().then(() => 'installed', () => 'failed');
-            await vi.advanceTimersByTimeAsync(111000);
-            expect(await Promise.race([stalled, Promise.resolve('still waiting')])).toBe('failed');
+            beforeEach(() => {
+                vi.useFakeTimers();
+            });
+
+            test('Waits for a file for as long as it keeps arriving', async () => {
+                server[large] = slowFile(large, [20000, 20000, 20000, 20000]);
+                const result = install(['large.ico']);
+                await vi.advanceTimersByTimeAsync(79000);
+                expect(result.state).toBe('installing');
+                await vi.advanceTimersByTimeAsync(2000);
+                expect(result.state).toBe('installed');
+            });
+
+            test('Gives up on a file that stalls', async () => {
+                server[large] = slowFile(large, [20000, 20000], false);
+                const result = install(['large.ico']);
+                await vi.advanceTimersByTimeAsync(69000);
+                expect(result.state).toBe('installing');
+                await vi.advanceTimersByTimeAsync(2000);
+                expect(result.state).toBe('failed');
+            });
+
+            test('Waits for a file that the server sends after a large one', async () => {
+                server[large] = slowFile(large, [20000, 20000, 20000, 20000]);
+                server[small] = slowFile(small, [85000]);
+                const result = install(['large.ico', 'small.ico']);
+                await vi.advanceTimersByTimeAsync(86000);
+                expect(result.state).toBe('installed');
+            });
+
+            test('Finishes a large file, but starts no other, after one has failed', async () => {
+                server[large] = slowFile(large, [20000, 20000]);
+                // Five files, and four downloads at a time
+                const result = install(['large.ico', 'gone.ico', 'favicon.ico', 'assets/index-1.js']);
+                await vi.advanceTimersByTimeAsync(41000);
+                expect(result.state).toBe('failed');
+                expect(await stored()).toContain(large);
+            });
         });
 
         test('Fails with the page of another build', async () => {

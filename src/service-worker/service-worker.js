@@ -35,7 +35,7 @@ const CACHE = CACHE_PREFIX + BUILD.id;
 
 const PARALLEL_DOWNLOADS = 4;
 
-// Give up on a download when nothing arrives for this long
+// Give up on the downloads when nothing arrives for this long
 const STALLED_MS = 30 * 1000;
 
 self.addEventListener('install', (event) => {
@@ -116,13 +116,24 @@ async function getMissing() {
 async function storeBuild() {
     const cache = await caches.open(CACHE);
     const missing = await getMissing();
+    let failure;
 
     const storeNext = async () => {
-        for (let url = missing.shift(); url; url = missing.shift()) {
-            await cache.put(url, await download(url));
+        while (missing.length && !failure) {
+            const url = missing.shift();
+            try {
+                await cache.put(url, await download(url));
+            } catch (e) {
+                failure = e;
+            }
         }
     };
+    // Also after a failure, wait for the downloads that are running: a large
+    // file can be almost done
     await Promise.all(Array.from({ length: PARALLEL_DOWNLOADS }, storeNext));
+    if (failure) {
+        throw failure;
+    }
 }
 
 async function download(url) {
@@ -151,18 +162,25 @@ async function download(url) {
     return response;
 }
 
-// Fetch a file and wait for all of it, for as long as it keeps arriving. A
-// connection that has stalled would otherwise hold up the install until the
-// browser stops it, after minutes.
+// The downloads that are running. A server can send one file after the other,
+// so one that gets nothing may be waiting for a large one before it. They have
+// only stalled when none of them gets anything.
+const running = new Set();
+let stallTimer;
+function waitForData() {
+    clearTimeout(stallTimer);
+    if (running.size) {
+        stallTimer = setTimeout(() => running.forEach((controller) => controller.abort()), STALLED_MS);
+    }
+}
+
+// Fetch a file and wait for all of it. A connection that has stalled would
+// otherwise hold up the install until the browser stops it, after minutes.
 async function fetchAll(url, options) {
     const controller = new AbortController();
-    let timer;
-    const waitForData = () => {
-        clearTimeout(timer);
-        timer = setTimeout(() => controller.abort(), STALLED_MS);
-    };
+    running.add(controller);
+    waitForData();
     try {
-        waitForData();
         const response = await fetch(url, { ...options, signal: controller.signal });
         const reader = response.clone().body?.getReader();
         while (reader && !(await reader.read()).done) {
@@ -170,7 +188,8 @@ async function fetchAll(url, options) {
         }
         return response;
     } finally {
-        clearTimeout(timer);
+        running.delete(controller);
+        waitForData();
     }
 }
 

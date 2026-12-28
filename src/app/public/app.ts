@@ -15,6 +15,8 @@ import { startAppUpdates, type AppUpdates } from '../offline/appUpdates';
 import { startConsent } from './consent';
 const routeAnnouncer = new Announcer();
 
+const editorPath = '/app';
+
 const router = createRouter({
     history: createWebHashHistory(),
     routes: [{
@@ -22,7 +24,7 @@ const router = createRouter({
         component: Home,
         meta: { title: 'Home | Highcharts Sonification Studio' }
     }, {
-        path: '/app',
+        path: editorPath,
         component: Editor,
         meta: { title: 'Editor | Highcharts Sonification Studio' }
     }, {
@@ -37,6 +39,11 @@ const app = createApp(defineComponent({
         $route: function(to: RouteLocationNormalized) {
             document.body.setAttribute('aria-busy', 'true');
             this.$nextTick(() => {
+                // The editor is gone from the page by now
+                if (to.path !== editorPath) {
+                    persistence.closeSession();
+                }
+
                 const title = to.meta.title;
                 document.title = title;
                 document.body.setAttribute('aria-busy', 'false');

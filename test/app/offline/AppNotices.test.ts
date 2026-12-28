@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, type Pinia } from 'pinia';
 import AppNotices from '../../../src/app/offline/AppNotices.vue';
@@ -85,6 +85,7 @@ describe('AppNotices.vue', () => {
         status.setUpdating(true);
         await wrapper.vm.$nextTick();
         expect(wrapper.get('[role="status"]').text()).toContain('Updating the app');
+        expect(wrapper.findAll('button')).toHaveLength(0);
     });
 
     test('Tells about a newer version after Later', async () => {
@@ -123,6 +124,22 @@ describe('AppNotices.vue', () => {
         test('Moves back to where it was when a notice is dismissed', async () => {
             added[0].focus();
             await choose('Later');
+            expect(document.activeElement).toBe(added[0]);
+        });
+
+        test('Does not scroll the page', async () => {
+            added[0].focus();
+            const focus = vi.spyOn(added[0], 'focus');
+            await choose('Later');
+            expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+        });
+
+        test('Moves back when the app is updating, and the buttons go', async () => {
+            added[0].focus();
+            button('Update now').element.focus();
+            useAppStatusStore(pinia).setUpdating(true);
+            await wrapper.vm.$nextTick();
+            await wrapper.vm.$nextTick();
             expect(document.activeElement).toBe(added[0]);
         });
 
