@@ -272,6 +272,8 @@ describe('App state', () => {
             vi.useFakeTimers();
             setItem = vi.spyOn(Storage.prototype, 'setItem');
             window.localStorage.clear();
+            // As when the editor has opened
+            useAppStatusStore(pinia).setSessionReady(true);
         });
 
         afterEach(() => {
@@ -401,11 +403,30 @@ describe('App state', () => {
             saveOn(() => document.dispatchEvent(new Event('visibilitychange')));
         });
 
-        test('Leaves the saved session alone without changes, as on pages without the editor', () => {
+        test('Does not save when the page is closed without changes', () => {
+            ({ stop } = startLocalStoragePersistence(pinia));
+            window.dispatchEvent(new Event('pagehide'));
+            expect(setItem).not.toHaveBeenCalled();
+        });
+
+        test('Saves the session on request, also when another tab has saved its own since', () => {
             const persistence = startLocalStoragePersistence(pinia);
             ({ stop } = persistence);
+            useChartParametersStore(pinia).setTitle('This tab');
+            vi.advanceTimersByTime(2000);
+            window.localStorage.setItem(key, '{"other":"tab"}');
+            expect(persistence.saveSession()).toBe(true);
+            expect(JSON.parse(window.localStorage.getItem(key) as string).chartParametersStore.title).toBe('This tab');
+        });
+
+        test('Never saves while the stores do not hold a whole session', () => {
+            const persistence = startLocalStoragePersistence(pinia);
+            ({ stop } = persistence);
+            useAppStatusStore(pinia).setSessionReady(false);
+            useSeriesParametersStore(pinia).clearState();
             window.dispatchEvent(new Event('pagehide'));
-            expect(persistence.saveUnsaved()).toBe(true);
+            vi.advanceTimersByTime(2000);
+            expect(persistence.saveSession()).toBe(true);
             expect(setItem).not.toHaveBeenCalled();
         });
 
@@ -417,12 +438,12 @@ describe('App state', () => {
                 throw new Error('Quota exceeded');
             });
             useChartParametersStore(pinia).setTitle('A');
-            expect(persistence.saveUnsaved()).toBe(false);
+            expect(persistence.saveSession()).toBe(false);
             expect(useAppStatusStore(pinia).saveFailed).toBe(true);
 
-            // The changes are still unsaved: the next attempt saves them
+            // The changes are still unsaved: closing the page tries again
             setItem.mockRestore();
-            expect(persistence.saveUnsaved()).toBe(true);
+            window.dispatchEvent(new Event('pagehide'));
             expect(useAppStatusStore(pinia).saveFailed).toBe(false);
             expect(JSON.parse(window.localStorage.getItem(key) as string).chartParametersStore.title).toBe('A');
         });

@@ -1,7 +1,8 @@
 /*
     Takes offline use out of the browsers that have it: deletes what the app's
-    service worker has stored, and removes the worker. Not part of the build.
-    See "Removing offline use" in the README for how to publish it, as sw.js.
+    service worker has stored, and removes the worker. Published as sw.js when
+    offlineBuild in vite.config.ts has the option { remove: true } (see
+    "Removing offline use" in the README).
 
     Deleting sw.js from the server instead would leave the installed workers in
     place, serving the version of the app they have.

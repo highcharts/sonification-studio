@@ -7,6 +7,7 @@ import { storageKey, storageRevision } from '../../src/app/editor/store/store';
 import { useChartParametersStore } from '../../src/app/editor/store/modules/chartParameters';
 import { useDataStore } from '../../src/app/editor/store/modules/data';
 import { useViewStore } from '../../src/app/editor/store/modules/view';
+import { useAppStatusStore } from '../../src/app/offline/appStatus';
 // localStorage app state saved by master v1.1.1 after a set of UI changes
 import masterLocalStorageJSON from '../fixtures/localstorage-v1.1.1.json?raw';
 
@@ -25,11 +26,12 @@ describe('Editor.vue: initStore', () => {
     let wrapper: VueWrapper | undefined;
     const announcer = { init: vi.fn(), announce: vi.fn() };
 
-    const mountEditor = () => {
+    const mountEditor = (stubs = {}) => {
         wrapper = shallowMount(Editor, {
             global: {
                 plugins: [pinia],
-                mocks: { $announcer: announcer }
+                mocks: { $announcer: announcer },
+                stubs
             }
         });
     };
@@ -63,6 +65,32 @@ describe('Editor.vue: initStore', () => {
         expect(data.tableCSV).toBe(saved.dataStore.tableCSV);
         expect(data.textDescription).toBe('Fixture description: two series, sensor and cosine.');
         expect(console.log).not.toHaveBeenCalled();
+    });
+
+    test('Keeps the session when the user comes back to the editor, also if it is not saved', () => {
+        vi.stubEnv('DEV', false);
+        mountEditor();
+        expect(useAppStatusStore(pinia).sessionReady).toBe(true);
+        useChartParametersStore(pinia).setTitle('Not saved');
+        useDataStore(pinia).setTableRowData([{ A: 'x', B: 'y' }, { A: '1', B: '2' }]);
+        wrapper?.unmount();
+
+        // Older, or of another tab
+        window.localStorage.setItem(currentKey, masterLocalStorageJSON);
+        // The grid resets the data when it is mounted without rows of its own
+        mountEditor({ EditorHeader: { template: '<p />', mounted: () => useDataStore(pinia).setToPlaceholderData() } });
+
+        expect(useChartParametersStore(pinia).title).toBe('Not saved');
+        expect(useDataStore(pinia).tableRowData).toEqual([{ A: 'x', B: 'y' }, { A: '1', B: '2' }]);
+        expect(useAppStatusStore(pinia).sessionReady).toBe(true);
+    });
+
+    test('Saves the next changes also when the saved app state cannot be read', () => {
+        vi.stubEnv('DEV', false);
+        vi.spyOn(console, 'warn').mockImplementation(() => void 0);
+        window.localStorage.setItem(currentKey, '{"dataStore":');
+        expect(() => mountEditor()).toThrow(SyntaxError);
+        expect(useAppStatusStore(pinia).sessionReady).toBe(true);
     });
 
     test('Skips the saved app state in development, and loads the placeholder data', async () => {

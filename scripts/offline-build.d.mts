@@ -2,4 +2,9 @@
 // Node scripts (see tsconfig.json)
 import type { Plugin } from 'vite';
 
-export function offlineBuild(): Plugin;
+export interface OfflineBuildOptions {
+    // Take offline use out of the browsers that have it
+    remove?: boolean;
+}
+
+export function offlineBuild(options?: OfflineBuildOptions): Plugin;

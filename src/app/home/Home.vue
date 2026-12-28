@@ -115,7 +115,7 @@
                         <li>Drag playback slider to scrub.</li>
                         <li>Series-specific sonification contexts and notifications.</li>
                         <li>More chart types.</li>
-                        <li>Installable progressive webapp-version, possibly a desktop application version.</li>
+                        <li>A desktop application version, possibly.</li>
                     </ul>
                     <p>If you have requests for features not listed here, please get in touch with us.</p>
                 </div>

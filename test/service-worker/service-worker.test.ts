@@ -1,5 +1,6 @@
-import { beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import workerSource from '../../src/service-worker/service-worker.js?raw';
+import removeWorkerSource from '../../src/service-worker/remove-service-worker.js?raw';
 
 const app = 'https://example.com/studio/1.3.0/';
 const otherApp = 'https://example.com/studio/1.2.0/';
@@ -47,28 +48,30 @@ describe('The service worker', () => {
     // requested URLs
     let server: Record<string, () => Response>;
     let requests: string[];
+    let options: Record<string, RequestInit | undefined>;
 
     const file = (text: string, type = 'text/javascript') =>
         () => new Response(text, { headers: { 'Content-Type': type } });
     const notFound = () => new Response('Not found', { status: 404, headers: { 'Content-Type': 'text/html' } });
 
-    const fakeFetch = async (request: string | { url: string }) => {
+    const fakeFetch = async (request: string | { url: string }, init?: RequestInit) => {
         const url = typeof request === 'string' ? request : request.url;
         requests.push(url);
+        options[url] = init;
         return (server[url] || server[url.split('?')[0]] || notFound)();
     };
 
-    const startWorker = (id: string, files: string[]) => {
+    const startWorker = (id: string, files: string[], source = workerSource) => {
         const listeners: Record<string, Listener> = {};
         const self = {
-            registration: { scope: app },
+            registration: { scope: app, unregister: vi.fn(async () => true) },
             clients: { claim: vi.fn(async () => undefined) },
             skipWaiting: vi.fn(async () => undefined),
             addEventListener: (type: string, listener: Listener) => {
                 listeners[type] = listener;
             }
         };
-        new Function('self', 'caches', 'fetch', 'BUILD', workerSource)(self, caches, fakeFetch, { id, files });
+        new Function('self', 'caches', 'fetch', 'BUILD', source)(self, caches, fakeFetch, { id, files });
 
         const dispatch = async (type: string, event: object = {}) => {
             let waiting: Promise<unknown> | undefined;
@@ -96,11 +99,16 @@ describe('The service worker', () => {
         };
     };
 
+    afterEach(() => {
+        vi.useRealTimers();
+    });
+
     const cacheName = (id: string) => `sonification-studio ${app} ${id}`;
 
     beforeEach(() => {
         caches = new FakeCaches();
         requests = [];
+        options = {};
         server = {
             [app]: file(pageOf('aaa'), 'text/html'),
             [app + 'assets/index-1.js']: file('code'),
@@ -129,7 +137,10 @@ describe('The service worker', () => {
             const query = /\?fresh=\d+$/;
             expect(requests.find((url) => url.startsWith(app + '?'))).toMatch(query);
             expect(requests.find((url) => url.includes('favicon'))).toMatch(query);
-            // The page itself has usually just loaded this
+            requests.filter((url) => query.test(url)).forEach((url) => {
+                expect(options[url]?.cache).toBe('no-store');
+            });
+            // Any copy of this one will do
             expect(requests).toContain(app + 'assets/index-1.js');
         });
 
@@ -158,6 +169,62 @@ describe('The service worker', () => {
             await expect(startWorker('aaa', ['assets/index-1.js']).install()).rejects.toThrow('index-1.js');
         });
 
+        test('Gets an asset past a request that failed', async () => {
+            const url = app + 'assets/index-1.js';
+            server[url] = () => {
+                if (requests.at(-1) === url) {
+                    throw new TypeError('Failed to fetch');
+                }
+                return file('code')();
+            };
+            const worker = await installed();
+            expect(await worker.get(url)).toBe('code');
+        });
+
+        test('Fails with a page that is redirected, which browsers do not open, or an error page', async () => {
+            const redirected = file(pageOf('aaa'), 'text/html')();
+            Object.defineProperty(redirected, 'redirected', { value: true });
+            server[app] = () => redirected;
+            await expect(startWorker('aaa', []).install()).rejects.toThrow('build aaa');
+            server[app] = () => new Response(pageOf('aaa'), { status: 500 });
+            await expect(startWorker('aaa', []).install()).rejects.toThrow('build aaa');
+        });
+
+        test('Gives up on a download that stalls, not on one that is slow', async () => {
+            vi.useFakeTimers();
+            // Sends a part every 20 seconds, then stops or ends
+            const slowFile = (ends: boolean) => () => {
+                let parts = 0;
+                return new Response(new ReadableStream({
+                    async pull(controller) {
+                        const { signal } = options[requests.at(-1) as string]!;
+                        await new Promise((resolve, reject) => {
+                            signal!.addEventListener('abort', () => reject(new Error('Aborted')));
+                            if (parts < 4) {
+                                setTimeout(resolve, 20000);
+                            }
+                        });
+                        if (++parts === 4 && ends) {
+                            controller.close();
+                        } else {
+                            controller.enqueue(new TextEncoder().encode('x'));
+                        }
+                    }
+                }), { headers: { 'Content-Type': 'image/x-icon' } });
+            };
+            server = { [app]: server[app], [app + 'favicon.ico']: slowFile(true) };
+            const slow = startWorker('aaa', ['favicon.ico']).install();
+            await vi.advanceTimersByTimeAsync(81000);
+            await slow;
+            expect((await caches.open(cacheName('aaa'))).entries.size).toBe(2);
+
+            caches.all.clear();
+            server[app + 'favicon.ico'] = slowFile(false);
+            const stalled = startWorker('aaa', ['favicon.ico']).install().then(() => 'installed', () => 'failed');
+            await vi.advanceTimersByTimeAsync(111000);
+            expect(await Promise.race([stalled, Promise.resolve('still waiting')])).toBe('failed');
+        });
+
         test('Fails with the page of another build', async () => {
             const worker = startWorker('bbb', []);
             await expect(worker.install()).rejects.toThrow('build bbb');
@@ -171,6 +238,7 @@ describe('The service worker', () => {
             expect(await worker.get(app, 'navigate')).toBe(pageOf('aaa'));
             expect(await worker.get(app + '?utm_source=x#/app', 'navigate')).toBe(pageOf('aaa'));
             expect(await worker.get(app + 'index.html', 'navigate')).toBe(pageOf('aaa'));
+            expect(await worker.get(app + 'home.html', 'navigate')).toBe(pageOf('aaa'));
             expect(await worker.get(app + 'assets/index-1.js')).toBe('code');
             expect(requests).toEqual([]);
         });
@@ -191,6 +259,21 @@ describe('The service worker', () => {
         });
     });
 
+    describe('When the browser\'s storage fails', () => {
+        test('The app still opens with a connection, and is not said to be stored', async () => {
+            const worker = await installed();
+            vi.spyOn(caches, 'open').mockRejectedValue(new Error('Unexpected internal error'));
+            vi.spyOn(caches, 'match').mockRejectedValue(new Error('Unexpected internal error'));
+            server[app + 'assets/index-0.js'] = file('older code');
+            expect(await worker.get(app, 'navigate')).toBe(pageOf('aaa'));
+            expect(await worker.get(app + 'assets/index-1.js')).toBe('code');
+            expect(await worker.get(app + 'assets/index-0.js')).toBe('older code');
+            const postMessage = vi.fn();
+            await worker.message('build-id', [{ postMessage }]);
+            expect(postMessage).toHaveBeenCalledWith(null);
+        });
+    });
+
     describe('A new build', () => {
         const installNext = async (id: string) => {
             server[app] = file(pageOf(id), 'text/html');
@@ -206,13 +289,26 @@ describe('The service worker', () => {
             expect(await worker.get(app + 'assets/index-1.js')).toBe('code');
         });
 
-        test('Deletes the builds before that, but nothing of others on the origin', async () => {
+        test('Only downloads what the builds before it do not have', async () => {
+            await installed();
+            server[app] = file(pageOf('bbb'), 'text/html');
+            server[app + 'assets/index-2.js'] = file('new code');
+            requests = [];
+            const worker = await installed('bbb', ['assets/index-1.js', 'assets/index-2.js']);
+            expect(requests.map((url) => url.split('?')[0]).sort()).toEqual([app, app + 'assets/index-2.js']);
+            expect(await worker.get(app + 'assets/index-1.js')).toBe('code');
+        });
+
+        test('Deletes old builds, but nothing of others on the origin', async () => {
             const others = [`sonification-studio ${otherApp} aaa`, 'something else'];
             await Promise.all(others.map((name) => caches.open(name)));
             await installed();
             await installNext('bbb');
             await installNext('ccc');
-            expect(await caches.keys()).toEqual([...others, cacheName('bbb'), cacheName('ccc')]);
+            // A tab can have aaa open, if bbb was never used
+            expect(await caches.keys()).toEqual([...others, cacheName('aaa'), cacheName('bbb'), cacheName('ccc')]);
+            await installNext('ddd');
+            expect(await caches.keys()).toEqual([...others, cacheName('bbb'), cacheName('ccc'), cacheName('ddd')]);
         });
 
         test('Takes over only when asked to', async () => {
@@ -223,10 +319,31 @@ describe('The service worker', () => {
             expect(worker.self.skipWaiting).toHaveBeenCalledOnce();
         });
 
-        test('Tells its build id', async () => {
+        test('Serves pages that are already open', async () => {
+            expect((await installed()).self.clients.claim).toHaveBeenCalledOnce();
+        });
+
+        test('Tells its build id, but only while it has all files', async () => {
+            const worker = await installed();
             const postMessage = vi.fn();
-            await startWorker('aaa', []).message('build-id', [{ postMessage }]);
-            expect(postMessage).toHaveBeenCalledWith('aaa');
+            await worker.message('build-id', [{ postMessage }]);
+            expect(postMessage).toHaveBeenLastCalledWith('aaa');
+            (await caches.open(cacheName('aaa'))).entries.delete(app + 'favicon.ico');
+            await worker.message('build-id', [{ postMessage }]);
+            expect(postMessage).toHaveBeenLastCalledWith(null);
+        });
+    });
+
+    describe('The worker that removes offline use', () => {
+        test('Takes over at once, and deletes what the app has stored, and itself', async () => {
+            await installed();
+            await caches.open('something else');
+            const worker = startWorker('', [], removeWorkerSource);
+            await worker.install();
+            expect(worker.self.skipWaiting).toHaveBeenCalledOnce();
+            await worker.activate();
+            expect(await caches.keys()).toEqual(['something else']);
+            expect(worker.self.registration.unregister).toHaveBeenCalledOnce();
         });
     });
 });

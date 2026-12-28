@@ -20,7 +20,7 @@ The project requires Node.js 26 or newer (`engines` in `package.json`; `.nvmrc` 
 |---|---|
 | `npm run dev` | Starts the Vite dev server, with hot module replacement, at http://localhost:5173/ |
 | `npm run build` | Runs the type check, then (if it passes) builds for production into `dist` |
-| `npm run preview` | Serves the production build in `dist` at http://localhost:4173/ (run `npm run build` first). The browser stores the build for offline use, so after a new build the page shows the old one, with a notice that a new version is ready |
+| `npm run preview` | Serves the production build in `dist` at http://localhost:4173/ (run `npm run build` first). The browser stores the build for offline use, so after a new build the page shows the old one, with a notice that a new version is ready. To get rid of the stored build, unregister the service worker in the browser's developer tools |
 | `npm test` | Runs the unit tests once with Vitest |
 | `npm run lint` | Lints the project with ESLint; warnings fail it as well as errors |
 | `npm run typecheck` | Type checks the TypeScript files and the Vue components with vue-tsc |
@@ -36,13 +36,13 @@ We are using [Vite](https://vite.dev) (version 8) for the dev server and bundlin
 
 ### Offline use and updates
 
-The app is a progressive web app: the first visit stores all of it in the browser (about 3.5 MB), and after that it opens without internet and does not wait for a slow connection. Browsers that support it can also install it. What still needs internet is importing from Google Sheets, and opening exported HTML files, which load Highcharts from jsDelivr.
+The app is a progressive web app: the first visit stores all of it in the browser (about 3.5 MB), and after that it opens without internet and does not wait for a slow connection. Browsers that support it can also install it. What still needs internet is charts that are linked to a Google Sheet, and opening exported HTML files, which load Highcharts from jsDelivr.
 
 - **The build**: `scripts/offline-build.mjs`, a Vite plugin, adds `sw.js` (the service worker, from `src/service-worker/service-worker.js`, with the list of files to store) and `version.json`. Both have the build's id, a hash of its contents, which is also in the page's `<meta name="build-id">`. The development server has no service worker.
 - **Updates**: a new version installs in the background, and a notice (`src/app/offline/AppNotices.vue`) lets the user change to it. Otherwise it is used the next time the app is opened after all its tabs were closed. `src/app/offline/appUpdates.ts` looks for new versions when the app opens, every hour, and when the connection is back. It requests `version.json` and `sw.js` with a new query string each time, to get past the CDN's cache (see [Release to production](#release-to-production)).
-- **The page's address**: production answers 404 for `/index.html`, so the service worker only requests the page as `./`.
+- **The page's address**: production has the page as `home.html`, and answers 404 for `/index.html`, so the service worker only requests the page as `./`.
 - **Other hosts**: nothing in `index.html` may load from another host, as the page would wait for it on an unstable connection (a test checks this). So the Roboto font is bundled (`src/app/fonts`), and `src/app/public/consent.ts` loads the cookie consent (Cookiebot) once the app has started, and Google Tag Manager only after consent to statistics.
-- **Saving**: the session is saved in localStorage 2 seconds after a change, or when the page is hidden or closed before that. If saving fails (e.g. the data is too large for localStorage), a notice asks the user to save the project to a file.
+- **Saving**: the session is saved in localStorage 2 seconds after a change, or when the page is hidden or closed before that. If saving fails (e.g. the data is too large for localStorage), a notice asks the user to save the project to a file. All tabs save to the same place, so a page that is reloaded shows the session that was saved last. Changing to a new version saves the tab's own session first.
 
 ### Publish
 
@@ -58,11 +58,16 @@ The contents of the `docs` directory are automatically served on the [GitHub Pag
 
 #### Release to production
 
-[sonification.highcharts.com](https://sonification.highcharts.com) is not updated by the push: it has its own hosting (S3 behind Cloudflare), with the contents of `docs/<version>` at the root. Cloudflare serves its own copies of the files for days, whatever the browser asks for, and also of 404 responses. So, for each release:
+[sonification.highcharts.com](https://sonification.highcharts.com) is not updated by the push: it has its own hosting (S3 behind Cloudflare), with the contents of `docs/<version>` at the root, and the page `index.html` stored as **`home.html`**. Cloudflare serves its own copies of the files for days, whatever the browser asks for, and also of 404 responses. So, for each release:
 
-1. Upload the contents of `docs/<version>`: first `assets` and the other files, then `index.html`, and last `sw.js` and `version.json`, which tell browsers that there is a new version. Keep the `assets` of the release before it for pages that are still open.
-2. **Purge the Cloudflare cache for `sonification.highcharts.com`.** Without this, new visitors get the old version until Cloudflare's copy expires. Browsers that have the app stored find the new version either way.
-3. Check that the purge worked: these must show the same build id.
+1. Upload the contents of `docs/<version>` in this order:
+   1. `assets` and the other files, except the three below
+   2. `index.html`, **as `home.html`**
+   3. `sw.js` and `version.json`, which tell browsers that there is a new version
+
+   Do not delete the files of the release before it: pages that are still open use them.
+2. **Purge the Cloudflare cache for `sonification.highcharts.com`.** Without this, new visitors get the old version until Cloudflare's copy expires. Browsers that have the app stored normally find the new version either way, but not if the version they have fails to start. So the purge is essential when replacing a broken release.
+3. Check that it worked: these must show the same build id. If the first shows an old one, or none, check that `home.html` was replaced, and purge again.
 
    ```bash
    curl -s https://sonification.highcharts.com/ | grep build-id
@@ -74,11 +79,11 @@ The contents of the `docs` directory are automatically served on the [GitHub Pag
 
 4. Open the site in a private window, accept statistics cookies, and check that the browser then requests `googletagmanager.com`, and not before.
 
-A Cloudflare cache rule that bypasses the cache for `/`, `/sw.js` and `/version.json` would make step 2 unnecessary, as the names of the other files change with their contents (apart from the icons).
+A Cloudflare cache rule that bypasses the cache for `/`, `/home.html`, `/sw.js`, `/version.json` and `/manifest.webmanifest` would make step 2 unnecessary, as the names of the other files change with their contents (apart from the icons).
 
 #### Removing offline use
 
-Deleting `sw.js` does not remove the app from browsers that have stored it. To take offline use out, publish a version without `startAppUpdates` in `src/app/public/app.ts`, with `src/service-worker/remove-service-worker.js` as its `sw.js`, and a `version.json` with a `buildId` that has not been used before. Keep both files published: browsers pick them up the next time the app is opened with internet, which can be months later.
+Deleting `sw.js` does not remove the app from browsers that have stored it. To take offline use out, change `offlineBuild()` in `vite.config.ts` to `offlineBuild({ remove: true })`, and publish a new version as usual. Its `sw.js` deletes what is stored, and then itself (`src/service-worker/remove-service-worker.js`). Keep the option for later versions too: browsers get the file the next time the app is opened with internet, which can be months later.
 
 ### Tests
 

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, test, vi, type Mock } from 'vitest';
 import { createPinia, type Pinia } from 'pinia';
 import { startAppUpdates, type AppUpdates } from '../../../src/app/offline/appUpdates';
 import { useAppStatusStore } from '../../../src/app/offline/appStatus';
@@ -55,9 +55,11 @@ describe('startAppUpdates', () => {
     let container: EventTarget & { getRegistration: ReturnType<typeof vi.fn>; register: ReturnType<typeof vi.fn> };
     let latestBuildId: string | undefined;
     let fetchMock: ReturnType<typeof vi.fn>;
-    let reload: ReturnType<typeof vi.fn>;
+    let reload: Mock<() => void>;
     // Whether the build that is registered can be stored
     let installs: boolean;
+    // Requests that start with this never get an answer
+    let stalled: string | undefined;
 
     const status = () => useAppStatusStore(pinia);
     const settle = () => vi.advanceTimersByTimeAsync(0);
@@ -78,7 +80,14 @@ describe('startAppUpdates', () => {
         registration = undefined;
         latestBuildId = 'aaa';
         installs = true;
+        stalled = undefined;
         setPageBuildId('aaa');
+        // The browser's own would not follow the fake timers
+        vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+            const controller = new AbortController();
+            setTimeout(() => controller.abort(), ms);
+            return controller.signal;
+        });
 
         container = Object.assign(new EventTarget(), {
             getRegistration: vi.fn(async () => registration),
@@ -101,7 +110,12 @@ describe('startAppUpdates', () => {
                 return reg;
             })
         });
-        fetchMock = vi.fn(async () => {
+        fetchMock = vi.fn(async (url: string, { signal }: RequestInit) => {
+            if (stalled && url.startsWith(stalled)) {
+                await new Promise((_, reject) => {
+                    signal?.addEventListener('abort', () => reject(signal.reason));
+                });
+            }
             if (!latestBuildId) {
                 throw new TypeError('Failed to fetch');
             }
@@ -113,7 +127,7 @@ describe('startAppUpdates', () => {
         vi.stubGlobal('fetch', fetchMock);
         const { href } = window.location;
         vi.stubGlobal('window', Object.assign(Object.create(window), {
-            location: { href, reload },
+            location: { href },
             addEventListener: window.addEventListener.bind(window),
             removeEventListener: window.removeEventListener.bind(window)
         }));
@@ -123,12 +137,13 @@ describe('startAppUpdates', () => {
         updates?.stop();
         updates = undefined;
         vi.unstubAllGlobals();
+        vi.restoreAllMocks();
         vi.useRealTimers();
         document.head.innerHTML = '';
     });
 
     test('Stores the app on the first visit', async () => {
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
         expect(container.register).toHaveBeenCalledWith(
             expect.stringMatching(/^\.\/sw\.js\?fresh=\d+$/), { updateViaCache: 'none' }
@@ -136,12 +151,12 @@ describe('startAppUpdates', () => {
         expect(status().availableOffline).toBe(false);
         await vi.advanceTimersByTimeAsync(100);
         expect(status().availableOffline).toBe(true);
-        expect(status().updateReady).toBe(false);
+        expect(status().updateBuildId).toBeNull();
     });
 
     test('Does nothing in development, where the page has no build id', async () => {
         setPageBuildId('__BUILD_ID__');
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
         expect(container.getRegistration).not.toHaveBeenCalled();
         expect(fetchMock).not.toHaveBeenCalled();
@@ -149,40 +164,40 @@ describe('startAppUpdates', () => {
 
     test('Does nothing in browsers without service workers', () => {
         vi.stubGlobal('navigator', {});
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
     test('Leaves the installed build alone when it is the latest', async () => {
         installed('aaa');
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
         expect(fetchMock).toHaveBeenCalledWith(
             expect.stringMatching(/^\.\/version\.json\?fresh=\d+$/), expect.objectContaining({ cache: 'no-store' })
         );
         expect(container.register).not.toHaveBeenCalled();
         expect(status().availableOffline).toBe(true);
-        expect(status().updateReady).toBe(false);
+        expect(status().updateBuildId).toBeNull();
     });
 
     test('Installs a new build, and tells when it is ready', async () => {
         installed('aaa');
         latestBuildId = 'bbb';
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
-        expect(status().updateReady).toBe(false);
+        expect(status().updateBuildId).toBeNull();
         await vi.advanceTimersByTimeAsync(100);
-        expect(status().updateReady).toBe(true);
+        expect(status().updateBuildId).toBe('bbb');
         expect(reload).not.toHaveBeenCalled();
     });
 
     test('Finds a new build that is released while the app is open', async () => {
         installed('aaa');
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
         latestBuildId = 'bbb';
         await vi.advanceTimersByTimeAsync(61 * minute);
-        expect(status().updateReady).toBe(true);
+        expect(status().updateBuildId).toBe('bbb');
         // Not installed again while it waits
         await vi.advanceTimersByTimeAsync(120 * minute);
         expect(container.register).toHaveBeenCalledOnce();
@@ -192,14 +207,14 @@ describe('startAppUpdates', () => {
         installed('aaa');
         registration!.waiting = new FakeWorker('bbb');
         latestBuildId = undefined;
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
-        expect(status().updateReady).toBe(true);
+        expect(status().updateBuildId).toBe('bbb');
     });
 
     test('Tries again after a failed install, less and less often', async () => {
         installs = false;
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await vi.advanceTimersByTimeAsync(100);
         expect(status().availableOffline).toBe(false);
         expect(container.register).toHaveBeenCalledTimes(1);
@@ -216,29 +231,29 @@ describe('startAppUpdates', () => {
     test('Checks at once when the connection is back', async () => {
         installed('aaa');
         latestBuildId = undefined;
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
         latestBuildId = 'bbb';
         window.dispatchEvent(new Event('online'));
         await vi.advanceTimersByTimeAsync(100);
-        expect(status().updateReady).toBe(true);
+        expect(status().updateBuildId).toBe('bbb');
     });
 
     test('Does not use the registration of an app in a directory above', async () => {
         installed('zzz');
         registration!.scope = 'https://example.com/';
         latestBuildId = undefined;
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
         expect(status().availableOffline).toBe(false);
-        expect(status().updateReady).toBe(false);
+        expect(status().updateBuildId).toBeNull();
     });
 
     test('Updating activates the waiting build, then reloads once it has taken over', async () => {
         installed('aaa');
         const waiting = registration!.waiting = new FakeWorker('aab');
         latestBuildId = 'aab';
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
         updates.update();
         expect(waiting.skipWaitingRequested).toBe(true);
@@ -249,24 +264,123 @@ describe('startAppUpdates', () => {
 
     test('Does not reload, but tells, when another tab updated', async () => {
         installed('aaa');
-        updates = startAppUpdates(pinia);
+        updates = startAppUpdates(pinia, reload);
         await settle();
         registration!.active = new FakeWorker('bbb');
         container.dispatchEvent(new Event('controllerchange'));
         await settle();
         expect(reload).not.toHaveBeenCalled();
-        expect(status().updateReady).toBe(true);
+        expect(status().updateBuildId).toBe('bbb');
         updates.update();
         expect(reload).toHaveBeenCalledOnce();
     });
 
-    test('Treats a worker that does not answer as unknown, not as an update', async () => {
+    test('Reloads after a while if the new worker does not take over', async () => {
         installed('aaa');
-        registration!.active = new FakeWorker(undefined);
-        latestBuildId = undefined;
-        updates = startAppUpdates(pinia);
+        registration!.waiting = new FakeWorker('bbb');
+        latestBuildId = 'bbb';
+        updates = startAppUpdates(pinia, reload);
+        await settle();
+        updates.update();
+        expect(status().isUpdating).toBe(false);
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(status().isUpdating).toBe(true);
+        // Chrome can take 30 seconds
+        await vi.advanceTimersByTimeAsync(38 * 1000);
+        expect(reload).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(1000);
+        expect(reload).toHaveBeenCalledOnce();
+    });
+
+    test('Tells about a build that the browser found itself', async () => {
+        installed('aaa');
+        updates = startAppUpdates(pinia, reload);
+        await settle();
+        const worker = registration!.installing = new FakeWorker('bbb');
+        registration!.dispatchEvent(new Event('updatefound'));
+        registration!.installing = null;
+        registration!.waiting = worker;
+        worker.setState('installed');
+        await settle();
+        expect(status().updateBuildId).toBe('bbb');
+        expect(container.register).not.toHaveBeenCalled();
+    });
+
+    test('Waits for an install that is already running', async () => {
+        installed('aaa');
+        const worker = registration!.installing = new FakeWorker('bbb');
+        latestBuildId = 'bbb';
+        updates = startAppUpdates(pinia, reload);
+        await settle();
+        expect(container.register).not.toHaveBeenCalled();
+        registration!.installing = null;
+        registration!.waiting = worker;
+        worker.setState('installed');
+        await settle();
+        expect(status().updateBuildId).toBe('bbb');
+    });
+
+    test('Installs the build again when its files are gone', async () => {
+        installed('aaa');
+        // It only tells its build id when it has all files
+        const active = registration!.active!;
+        active.buildId = undefined;
+        updates = startAppUpdates(pinia, reload);
         await vi.advanceTimersByTimeAsync(3000);
-        expect(status().updateReady).toBe(false);
+        expect(status().availableOffline).toBe(false);
+        await vi.advanceTimersByTimeAsync(3000);
+        expect(container.register).toHaveBeenCalledOnce();
+        active.buildId = 'aaa';
+        await vi.advanceTimersByTimeAsync(100);
         expect(status().availableOffline).toBe(true);
+        expect(status().updateBuildId).toBeNull();
+    });
+
+    describe('When the connection stalls', () => {
+        test.each(['./version.json', './sw.js'])('Gives up on %s, and tries again later', async (url) => {
+            stalled = url;
+            updates = startAppUpdates(pinia, reload);
+            await vi.advanceTimersByTimeAsync(20 * 1000);
+            // The browser would not give up on this one
+            expect(container.register).not.toHaveBeenCalled();
+            stalled = undefined;
+            await vi.advanceTimersByTimeAsync(minute + 200);
+            expect(status().availableOffline).toBe(true);
+        });
+
+        test('Gives up on the browser getting the worker, too', async () => {
+            const { register } = container;
+            container.register = vi.fn(() => new Promise(() => undefined));
+            updates = startAppUpdates(pinia, reload);
+            await vi.advanceTimersByTimeAsync(20 * 1000);
+            container.register = register;
+            await vi.advanceTimersByTimeAsync(minute + 200);
+            expect(status().availableOffline).toBe(true);
+        });
+
+        test('Tries again at once if the connection comes back while it waits', async () => {
+            stalled = './version.json';
+            updates = startAppUpdates(pinia, reload);
+            await vi.advanceTimersByTimeAsync(1000);
+            stalled = undefined;
+            window.dispatchEvent(new Event('online'));
+            await vi.advanceTimersByTimeAsync(19 * 1000 + 200);
+            expect(status().availableOffline).toBe(true);
+        });
+    });
+
+    test('Retries soon again after a check that worked', async () => {
+        installed('aaa');
+        latestBuildId = undefined;
+        updates = startAppUpdates(pinia, reload);
+        // Attempts after 0, 1 and 3 minutes, then one after 7 that works
+        await vi.advanceTimersByTimeAsync(4 * minute);
+        expect(fetchMock).toHaveBeenCalledTimes(3);
+        latestBuildId = 'aaa';
+        await vi.advanceTimersByTimeAsync(3 * minute);
+        expect(fetchMock).toHaveBeenCalledTimes(4);
+        latestBuildId = undefined;
+        await vi.advanceTimersByTimeAsync(61 * minute);
+        expect(fetchMock).toHaveBeenCalledTimes(6);
     });
 });

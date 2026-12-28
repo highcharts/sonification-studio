@@ -9,6 +9,7 @@ import { useDataStore } from '../../../src/app/editor/store/modules/data';
 import { useGlobalSonifyParametersStore } from '../../../src/app/editor/store/modules/globalSonifyParameters';
 import { getGridRebuild } from '../../../src/app/editor/core/utils/gridData';
 import { useViewStore } from '../../../src/app/editor/store/modules/view';
+import { useAppStatusStore } from '../../../src/app/offline/appStatus';
 import fixtureContents from '../../fixtures/project-v1.1.1.hssp?raw';
 
 // Long enough for the chart to be removed, recreated and done loading
@@ -57,6 +58,19 @@ describe('ProjectMenu.vue', () => {
         vi.restoreAllMocks();
         chartBridge.init.mockClear();
         announcer.announce.mockClear();
+    });
+
+    test('The session is not ready to be saved until the new project is loaded', async () => {
+        const status = useAppStatusStore(pinia);
+        status.setSessionReady(true);
+        const readyDuringActions: boolean[] = [];
+        useDataStore(pinia).$onAction(() => readyDuringActions.push(status.sessionReady));
+        await menuItem('New Project').trigger('click');
+        expect(status.sessionReady).toBe(false);
+        await vi.advanceTimersByTimeAsync(recreateChartMs);
+        expect(status.sessionReady).toBe(true);
+        expect(readyDuringActions).toContain(false);
+        expect(readyDuringActions).not.toContain(true);
     });
 
     test('New Project resets the data and all settings, recreates the chart and announces it', async () => {

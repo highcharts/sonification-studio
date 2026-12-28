@@ -1,41 +1,58 @@
 <!--
     Notices about the app itself, at the bottom of the window: that a new
-    version is ready, or that the user's work is not being saved.
+    version is ready, or that the user's work is not being saved. Place it last
+    in the page: it takes up space there while it has notices, so that the end
+    of the page can be scrolled clear of them.
 
     Emits:
         - update: The user chose to change to the new version.
 -->
 <template>
     <section
+        ref="notices"
         class="app-notices"
-        aria-label="App notices"
+        :aria-label="saveFailedText || updateText ? 'App notices' : void 0"
+        @focusin="onFocusIn"
     >
+        <!--
+            The elements with the texts are always there, and never hidden:
+            screen readers announce a text that is added to them, but may not
+            announce it when it appears together with them.
+        -->
         <div
-            v-show="saveFailedText"
+            ref="saveFailed"
             class="app-notice save-failed"
+            :class="{ shown: saveFailedText }"
         >
-            <!-- Always in the page, so that screen readers announce the text when it is added -->
             <p role="alert">
                 {{ saveFailedText }}
             </p>
-            <SEButton @click="saveFailedDismissed = true">
+            <SEButton
+                v-if="saveFailedText"
+                @click="saveFailedDismissed = true"
+            >
                 Dismiss
             </SEButton>
         </div>
         <div
-            v-show="updateText"
+            ref="update"
             class="app-notice update-ready"
+            :class="{ shown: updateText }"
         >
             <p role="status">
                 {{ updateText }}
             </p>
             <SEButton
+                v-if="updateText"
                 dark
                 @click="$emit('update')"
             >
                 Update now
             </SEButton>
-            <SEButton @click="updateDismissed = true">
+            <SEButton
+                v-if="updateText"
+                @click="dismissedBuildId = appStatusStore.updateBuildId"
+            >
                 Later
             </SEButton>
         </div>
@@ -56,7 +73,9 @@ export default defineComponent({
     data() {
         return {
             saveFailedDismissed: false,
-            updateDismissed: false
+            dismissedBuildId: null as string | null,
+            // Where the focus was before it moved to the notices
+            focusedBefore: null as HTMLElement | null
         };
     },
     computed: {
@@ -67,10 +86,14 @@ export default defineComponent({
                 '';
         },
         updateText(): string {
-            if (!this.appStatusStore.updateReady || this.updateDismissed) {
+            const { updateBuildId, isUpdating, saveFailed } = this.appStatusStore;
+            if (isUpdating) {
+                return 'Updating the app. The page reloads by itself, in less than a minute.';
+            }
+            if (!updateBuildId || updateBuildId === this.dismissedBuildId) {
                 return '';
             }
-            return this.appStatusStore.saveFailed ?
+            return saveFailed ?
                 'A new version of the app is ready. Save your project to a file before you update.' :
                 'A new version of the app is ready. Updating reloads the page and keeps your work.';
         }
@@ -81,6 +104,45 @@ export default defineComponent({
             if (failed) {
                 this.saveFailedDismissed = false;
             }
+        },
+        // Called before the buttons are removed from the page
+        saveFailedText(text: string) {
+            if (!text) {
+                this.moveFocusFrom(this.$refs.saveFailed as HTMLElement);
+            }
+        },
+        updateText(text: string) {
+            if (!text) {
+                this.moveFocusFrom(this.$refs.update as HTMLElement);
+            }
+        }
+    },
+    methods: {
+        onFocusIn(e: FocusEvent) {
+            const from = e.relatedTarget as HTMLElement | null;
+            if (!from || !(this.$refs.notices as HTMLElement).contains(from)) {
+                this.focusedBefore = from;
+            }
+        },
+        // The browser would move the focus from a removed button to the top of
+        // the page. Move it to the other notice, or back to where it was.
+        moveFocusFrom(notice: HTMLElement) {
+            if (!notice.contains(document.activeElement)) {
+                return;
+            }
+            this.$nextTick(() => {
+                const { focusedBefore } = this;
+                const button = (this.$refs.notices as HTMLElement).querySelector('button');
+                for (const target of [button, focusedBefore, document.getElementById('initialFocusElement')]) {
+                    target?.focus();
+                    // An element that is hidden or gone does not get the focus
+                    if (target && document.activeElement === target) {
+                        break;
+                    }
+                }
+                // Still the same if the focus is now on the other notice
+                this.focusedBefore = focusedBefore;
+            });
         }
     }
 });
@@ -88,8 +150,8 @@ export default defineComponent({
 
 <style lang="less">
     /* Scroll what gets the focus to above the notices */
-    html:has(.app-notice:not([style*="display: none"])) {
-        scroll-padding-bottom: 120px;
+    html:has(.app-notice.shown) {
+        scroll-padding-bottom: ~"min(50vh, 200px)";
     }
 </style>
 
@@ -97,22 +159,29 @@ export default defineComponent({
     @import "../editor/colors";
 
     .app-notices {
-        position: fixed;
+        position: sticky;
         z-index: 900;
         bottom: 0;
         left: 0;
-        right: 0;
+        max-height: 50vh;
+        overflow: auto;
         display: flex;
         flex-direction: column;
         align-items: center;
         pointer-events: none;
     }
 
-    .app-notice {
+    // No space for a notice without text
+    .app-notice p {
+        margin: 0;
+    }
+
+    .app-notice.shown {
         display: flex;
         flex-wrap: wrap;
         align-items: center;
-        max-width: 60rem;
+        flex-shrink: 0;
+        max-width: ~"min(60rem, calc(100% - 20px))";
         margin: 0 10px 10px;
         padding: 8px 12px;
         box-sizing: border-box;
@@ -120,7 +189,7 @@ export default defineComponent({
         color: @dark-gray-4;
         border: 1px solid @dark-blue-5;
         border-radius: 8px;
-        box-shadow: 0 2px 10px rgba(0, 0, 0, 0.3);
+        box-shadow: 0 2px 6px rgba(0, 0, 0, 0.3);
         font-size: 0.9rem;
         pointer-events: auto;
 
@@ -130,7 +199,7 @@ export default defineComponent({
         }
     }
 
-    .save-failed {
+    .save-failed.shown {
         background-color: @red-9;
     }
 </style>

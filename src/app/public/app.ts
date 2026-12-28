@@ -79,9 +79,9 @@ const persistence = startLocalStoragePersistence(pinia);
 let appUpdates: AppUpdates | undefined;
 
 // Change to the new version of the app. This reloads the page, which restores
-// the session from what is saved.
+// the session from what is saved: save this tab's, as it can be another tab's.
 function updateApp() {
-    if (persistence.saveUnsaved() || window.confirm(
+    if (persistence.saveSession() || window.confirm(
         'Your latest changes could not be saved in this browser, and updating will lose them. ' +
         'To keep them, cancel, and save your project to a file with Save Project As in the Project menu. Update anyway?'
     )) {
@@ -90,7 +90,11 @@ function updateApp() {
 }
 
 function onPageLoaded() {
-    appUpdates = startAppUpdates(pinia);
+    appUpdates = startAppUpdates(pinia, () => {
+        // Again, as it can take a while from updateApp to here
+        persistence.saveSession();
+        window.location.reload();
+    });
     startConsent();
 }
 

@@ -17,9 +17,15 @@ import { useAppStatusStore } from './appStatus';
 
 const checkIntervalMs = 60 * 60 * 1000;
 const firstRetryMs = 60 * 1000;
-const versionTimeoutMs = 20 * 1000;
+const requestTimeoutMs = 20 * 1000;
+// Browsers stop an install that takes too long, after 5 minutes in Chrome
+const installTimeoutMs = 6 * 60 * 1000;
 const workerReplyTimeoutMs = 3000;
-const activationTimeoutMs = 5000;
+// The new worker normally takes over at once. But if the old one is busy at
+// that moment, Chrome first waits until it has been idle for 30 seconds.
+// Reloading before that gives the old version again.
+const activationTimeoutMs = 40 * 1000;
+const slowActivationMs = 1000;
 
 export interface AppUpdates {
     /** Change to the new version: reloads the page */
@@ -40,20 +46,37 @@ function getPageBuildId(): string | undefined {
     return id && /^[0-9a-f]+$/.test(id) ? id : void 0;
 }
 
-async function getLatestBuildId(): Promise<string> {
-    const response = await fetch(`./version.json?fresh=${Date.now()}`, {
+// Get a file from the server itself, not a copy of the browser's or the CDN's
+async function fetchFresh(url: string): Promise<string> {
+    const response = await fetch(url, {
         cache: 'no-store',
-        signal: AbortSignal.timeout(versionTimeoutMs)
+        signal: AbortSignal.timeout(requestTimeoutMs)
     });
-    const { buildId } = await response.json();
-    if (!response.ok || typeof buildId !== 'string') {
+    if (!response.ok) {
+        throw new Error(`Could not get ${url}: ${response.status}`);
+    }
+    return response.text();
+}
+
+async function getLatestBuildId(): Promise<string> {
+    const { buildId } = JSON.parse(await fetchFresh(`./version.json?fresh=${Date.now()}`));
+    if (typeof buildId !== 'string') {
         throw new Error('No build id in version.json');
     }
     return buildId;
 }
 
-// Ask a worker which build it has. The worker's URL does not tell: it is the
-// same for all builds, apart from the query string.
+function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
+    let timer: ReturnType<typeof setTimeout>;
+    const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Timed out')), timeoutMs);
+    });
+    return Promise.race([promise, timeout]).finally(() => clearTimeout(timer));
+}
+
+// Ask a worker which build it has. It only answers if it has all of it. The
+// worker's URL does not tell: it is the same for all builds, apart from the
+// query string.
 function getWorkerBuildId(worker: ServiceWorker): Promise<string | undefined> {
     return new Promise((resolve) => {
         const { port1, port2 } = new MessageChannel();
@@ -85,20 +108,22 @@ function waitForInstall(worker: ServiceWorker): Promise<void> {
 
 /**
  * Store the app for offline use, and keep looking for new versions. Sets the
- * app status store's availableOffline and updateReady.
+ * app status store's availableOffline, updateBuildId and isUpdating. Changing
+ * to a new version calls the given function to reload the page.
  */
-export function startAppUpdates(pinia: Pinia): AppUpdates {
+export function startAppUpdates(pinia: Pinia, reload: () => void): AppUpdates {
     const status = useAppStatusStore(pinia);
     const pageBuildId = getPageBuildId();
     const container = navigator.serviceWorker as ServiceWorkerContainer | undefined;
     if (!container || !pageBuildId) {
-        return { update: () => window.location.reload(), stop: () => void 0 };
+        return { update: reload, stop: () => void 0 };
     }
 
     let registration: ServiceWorkerRegistration | undefined;
     let timer: ReturnType<typeof setTimeout> | undefined;
     let retryMs = firstRetryMs;
     let isChecking = false;
+    let checkAgain = false;
     let isUpdating = false;
     let isStopped = false;
     let statusUpdates = 0;
@@ -107,12 +132,15 @@ export function startAppUpdates(pinia: Pinia): AppUpdates {
     // taken over already, when the user updated in another tab
     const updateStatus = async () => {
         const thisUpdate = ++statusUpdates;
-        const worker = registration?.waiting || registration?.active;
-        const buildId = worker ? await getWorkerBuildId(worker) : void 0;
+        const { active, waiting } = registration || {};
+        const [activeId, waitingId] = await Promise.all(
+            [active, waiting].map((worker) => worker ? getWorkerBuildId(worker) : void 0)
+        );
+        const readyId = waitingId || activeId;
         // Unless a later update has started, or the app stopped, while waiting
         if (!isStopped && thisUpdate === statusUpdates) {
-            status.setAvailableOffline(!!registration?.active);
-            status.setUpdateReady(!!buildId && buildId !== pageBuildId);
+            status.setAvailableOffline(!!activeId);
+            status.setUpdateBuildId(readyId && readyId !== pageBuildId ? readyId : null);
         }
     };
 
@@ -144,21 +172,28 @@ export function startAppUpdates(pinia: Pinia): AppUpdates {
             if (newest && await getWorkerBuildId(newest) === latestBuildId) {
                 return;
             }
-            setRegistration(await container.register(`./sw.js?fresh=${Date.now()}`, {
-                updateViaCache: 'none'
-            }));
+            // The browser has no time limit for getting the script, and does
+            // not start on another one in the meantime, not even for another
+            // tab. So make sure that the connection works first.
+            const script = `./sw.js?fresh=${Date.now()}`;
+            await fetchFresh(script);
+            setRegistration(await withTimeout(
+                container.register(script, { updateViaCache: 'none' }), requestTimeoutMs
+            ));
         }
         if (registration?.installing) {
-            await waitForInstall(registration.installing);
+            await withTimeout(waitForInstall(registration.installing), installTimeoutMs);
         }
         await updateStatus();
     };
 
     const check = async () => {
         if (isChecking || isStopped) {
+            checkAgain = true;
             return;
         }
         isChecking = true;
+        checkAgain = false;
         clearTimeout(timer);
         let nextCheckMs = checkIntervalMs;
         try {
@@ -173,7 +208,8 @@ export function startAppUpdates(pinia: Pinia): AppUpdates {
         }
         isChecking = false;
         if (!isStopped) {
-            timer = setTimeout(check, nextCheckMs);
+            // At once if the connection came back in the meantime
+            timer = setTimeout(check, checkAgain ? 0 : nextCheckMs);
         }
     };
 
@@ -184,7 +220,7 @@ export function startAppUpdates(pinia: Pinia): AppUpdates {
 
     const onControllerChange = () => {
         if (isUpdating) {
-            window.location.reload();
+            reload();
         } else {
             updateStatus();
         }
@@ -196,16 +232,20 @@ export function startAppUpdates(pinia: Pinia): AppUpdates {
 
     return {
         update() {
+            if (isUpdating) {
+                return;
+            }
             const waiting = registration?.waiting;
             if (!waiting) {
-                window.location.reload();
+                reload();
                 return;
             }
             // Reloads when the new worker has taken over. If it does not say
             // so, reload anyway.
             isUpdating = true;
             waiting.postMessage('skip-waiting');
-            setTimeout(() => window.location.reload(), activationTimeoutMs);
+            setTimeout(() => status.setUpdating(true), slowActivationMs);
+            setTimeout(reload, activationTimeoutMs);
         },
         stop() {
             isStopped = true;

@@ -66,6 +66,21 @@ describe('The offline build plugin', () => {
         expect(addOfflineFiles(dir)).not.toBe(id);
     });
 
+    test('Changes the id when only the worker changes', () => {
+        // Its build is the same: the id has to come from the worker's source
+        const id = addOfflineFiles(dir);
+        writeBuild();
+        expect(addOfflineFiles(dir, { remove: true })).not.toBe(id);
+    });
+
+    test('Can remove offline use instead', () => {
+        const id = addOfflineFiles(dir, { remove: true });
+        expect(read('sw.js')).toBe(readSource('src/service-worker/remove-service-worker.js'));
+        // The app finds the new build, but does not store it
+        expect(JSON.parse(read('version.json')).buildId).toBe(id);
+        expect(read('index.html')).toContain('<meta name="build-id" content="none">');
+    });
+
     test('Stops the build if the page has no place for the id', () => {
         write('index.html', '<p>');
         expect(() => addOfflineFiles(dir)).toThrow('build-id');
