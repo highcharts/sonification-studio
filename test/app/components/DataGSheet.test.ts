@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest';
 import { mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
+import { noConnectionMessage } from '../../../src/app/editor/core/utils/chartUtils';
 import DataGSheet from '../../../src/app/editor/components/DataGSheet.vue';
 import { GoogleSheetStatus, useDataStore } from '../../../src/app/editor/store/modules/data';
 
@@ -39,6 +40,16 @@ describe('DataGSheet.vue', () => {
         // Focus moves to the error heading
         expect(document.activeElement?.textContent?.trim()).toBe('Something went wrong');
     };
+
+    test('Asks to check the connection when Google Sheets cannot be reached', async () => {
+        const data = useDataStore();
+        await finishWithURL('https://docs.google.com/spreadsheets/d/abc123/edit');
+        data.setGoogleSheetErrorMessage(noConnectionMessage);
+        data.setGoogleSheetStatus(GoogleSheetStatus.Error);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(wrapper.vm.humanReadableErrorMessage).toContain('check your internet connection');
+        expect(wrapper.get('.error').text()).not.toContain('start over');
+    });
 
     test('Rejects a URL that is not a Google Sheets URL', async () => {
         await finishWithURL('https://example.com/spreadsheets/d/abc');

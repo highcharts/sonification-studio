@@ -18,6 +18,7 @@ import { downloadProjectFile, restoreFromProjectFile } from '../core/utils/proje
 import { restoreAppState } from '../store/store';
 import { useSeriesParametersStore } from '../store/modules/seriesParameters';
 import { useViewStore } from '../store/modules/view';
+import { useAppStatusStore } from '../../offline/appStatus';
 import projectIcon from '../assets/file-export-solid.svg';
 import menuIcon from '../assets/bars-solid.svg';
 
@@ -32,7 +33,7 @@ export default defineComponent({
         };
     },
     computed: {
-        ...mapStores(useSeriesParametersStore, useViewStore),
+        ...mapStores(useSeriesParametersStore, useViewStore, useAppStatusStore),
         menuOptions(): SEDropdownMenuOption[] {
             return [{
                 label: 'New Project',
@@ -59,6 +60,8 @@ export default defineComponent({
             downloadProjectFile(projectName, this.$pinia);
         },
         cleanSlateAndRecreateChart(afterRecreate: () => void) {
+            // Until the new project is loaded, the stores have parts of both
+            this.appStatusStore.setSessionReady(false);
             this.seriesParametersStore.clearState();
             // Remove chart from DOM because chart.update does not remove series options
             // - even with one-to-one parameter set.
@@ -77,6 +80,7 @@ export default defineComponent({
                                 this.$chartBridge.init(charts[charts.length - 1] as Chart);
                                 afterRecreate();
                             } finally {
+                                this.appStatusStore.setSessionReady(true);
                                 setTimeout(() => this.viewStore.setLoadingChart(false), 1200);
                             }
                         });

@@ -15,6 +15,7 @@
             <li><strong>CSV data</strong> will export the data to a text file that can be imported to Microsoft Excel or other data processing tools.</li>
             <li><strong>Text description</strong> will export the text description of the chart to a text file.</li>
             <li><strong>Highcharts JS Config</strong> will export the chart and sonification Javascript configuration needed to recreate the project using the <a href="https://www.highcharts.com">Highcharts JS</a> programming library.</li>
+            <li><strong>HTML file</strong> will export a web page with the chart and the sonification. An internet connection is needed to open it.</li>
         </ul>
     </div>
 </template>

@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'vitest';
 import {
     getGoogleSheetsErrorMessage,
+    noConnectionMessage,
     removeNonNumericYValues,
     seriesDataHasValues
 } from '../../../src/app/editor/core/utils/chartUtils';
@@ -54,10 +55,12 @@ describe('getGoogleSheetsErrorMessage tests', () => {
     });
 
     test('Falls back for a response without a message', () => {
-        expect(getGoogleSheetsErrorMessage('Request failed - 0 \n'))
-            .toBe('Unknown error');
         expect(getGoogleSheetsErrorMessage('Request failed - 500 \n{"error":{}}'))
             .toBe('Unknown error');
+    });
+
+    test('Tells that there was no response', () => {
+        expect(getGoogleSheetsErrorMessage('Request failed - 0 \n')).toBe(noConnectionMessage);
     });
 
     test('Ignores other Highcharts errors', () => {
