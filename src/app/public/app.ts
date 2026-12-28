@@ -39,8 +39,9 @@ const app = createApp(defineComponent({
         $route: function(to: RouteLocationNormalized) {
             document.body.setAttribute('aria-busy', 'true');
             this.$nextTick(() => {
-                // The editor is gone from the page by now
-                if (to.path !== editorPath) {
+                // The editor is gone from the page by now. Compare the route,
+                // as its address can also be /app/ or /App.
+                if (to.matched[0]?.path !== editorPath) {
                     persistence.closeSession();
                 }
 

@@ -17,6 +17,7 @@ import { useAppStatusStore } from './appStatus';
 
 const checkIntervalMs = 60 * 60 * 1000;
 const firstRetryMs = 60 * 1000;
+const maxRetryMs = 5 * 60 * 1000;
 const requestTimeoutMs = 20 * 1000;
 // Browsers stop an install that takes too long, after 5 minutes in Chrome
 const installTimeoutMs = 6 * 60 * 1000;
@@ -213,7 +214,7 @@ export function startAppUpdates(pinia: Pinia, reload: () => void): AppUpdates {
             // Offline, or a connection that did not last: what was stored is
             // kept, and the next attempt continues from there
             nextCheckMs = retryMs;
-            retryMs = Math.min(retryMs * 2, checkIntervalMs);
+            retryMs = Math.min(retryMs * 2, maxRetryMs);
         }
         isChecking = false;
         if (!isStopped) {

@@ -254,11 +254,18 @@ describe('The service worker', () => {
 
             test('Finishes a large file, but starts no other, after one has failed', async () => {
                 server[large] = slowFile(large, [20000, 20000]);
-                // Five files, and four downloads at a time
-                const result = install(['large.ico', 'gone.ico', 'favicon.ico', 'assets/index-1.js']);
-                await vi.advanceTimersByTimeAsync(41000);
+                server[small] = slowFile(small, [10000]);
+                // The page and three files are downloaded first, and the last
+                // file when one of them is done
+                server[app] = slowFile(app, [10000]);
+                const result = install(['large.ico', 'gone.ico', 'small.ico', 'favicon.ico']);
+                // The browser stops the worker when the install fails
+                await vi.advanceTimersByTimeAsync(39000);
+                expect(result.state).toBe('installing');
+                await vi.advanceTimersByTimeAsync(2000);
                 expect(result.state).toBe('failed');
                 expect(await stored()).toContain(large);
+                expect(requests.some((url) => url.includes('favicon.ico'))).toBe(false);
             });
         });
 

@@ -390,6 +390,16 @@ describe('startAppUpdates', () => {
         });
     });
 
+    test('Never waits more than 5 minutes to retry', async () => {
+        latestBuildId = undefined;
+        updates = startAppUpdates(pinia, reload);
+        // After 0, 1, 3 and 7 minutes, and every 5 from then on
+        await vi.advanceTimersByTimeAsync(8 * minute);
+        expect(fetchMock).toHaveBeenCalledTimes(4);
+        await vi.advanceTimersByTimeAsync(20 * minute);
+        expect(fetchMock).toHaveBeenCalledTimes(8);
+    });
+
     test('Retries soon again after a check that worked', async () => {
         installed('aaa');
         latestBuildId = undefined;
