@@ -2,13 +2,20 @@
     <div class="app-container">
         <router-view />
         <div id="routeAnnouncer" />
+        <AppNotices @update="$emit('update')" />
     </div>
 </template>
 
 <script lang="ts">
 import { defineComponent } from 'vue';
+import AppNotices from './offline/AppNotices.vue';
 
-export default defineComponent({});
+export default defineComponent({
+    components: {
+        AppNotices
+    },
+    emits: ['update']
+});
 </script>
 
 <style lang="less" scoped>

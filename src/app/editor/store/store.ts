@@ -9,6 +9,7 @@ import { useSeriesParametersStore, type SeriesParametersState } from './modules/
 import { useDataStore, type DataRestoreState, type DataState } from './modules/data';
 import { useGlobalSonifyParametersStore, type GlobalSonifyParametersState } from './modules/globalSonifyParameters';
 import { useViewStore, type ViewState } from './modules/view';
+import { useAppStatusStore } from '../../offline/appStatus';
 
 // State of all stores, keyed by the names of the former Vuex modules. This is
 // the serialized format of project files and localStorage sessions: keep the
@@ -65,26 +66,56 @@ export function restoreAppState(newState?: RestoreAppState, pinia?: Pinia): void
     useSeriesParametersStore(pinia).restoreStoreState(newState?.seriesParametersStore);
 }
 
+export interface LocalStoragePersistence {
+    /**
+     * Save now if there are changes that are not saved: those of the last 2
+     * seconds, or of a save that failed. Returns false if saving fails.
+     */
+    saveUnsaved(): boolean;
+    /** Stop saving, and drop a pending save */
+    stop(): void;
+}
+
 /**
  * Save the app state to localStorage after actions on the chart parameters,
  * series parameters, data and global sonification parameters stores (not the
- * view store), once no such action has run for 2 seconds. Returns a function
- * that stops saving (and drops a pending save).
+ * view store), once no such action has run for 2 seconds, or when the page is
+ * hidden or closed before that. Sets the app status store's saveFailed.
  */
-export function startLocalStoragePersistence(pinia: Pinia): () => void {
+export function startLocalStoragePersistence(pinia: Pinia): LocalStoragePersistence {
     let persistTimer: ReturnType<typeof setTimeout> | undefined;
+    let hasUnsavedChanges = false;
+
+    const save = (): boolean => {
+        clearTimeout(persistTimer);
+        try {
+            const stateJSON = JSON.stringify(getAppState(pinia));
+            window.localStorage.setItem(storageKey + '-' + storageRevision, stateJSON);
+            hasUnsavedChanges = false;
+        } catch (e) {
+            console.error('Error attempting to store app state:', e);
+        }
+        useAppStatusStore(pinia).setSaveFailed(hasUnsavedChanges);
+        return !hasUnsavedChanges;
+    };
 
     const schedulePersist = () => {
+        hasUnsavedChanges = true;
         clearTimeout(persistTimer);
-        persistTimer = setTimeout(() => {
-            const stateJSON = JSON.stringify(getAppState(pinia));
-            try {
-                window.localStorage.setItem(storageKey + '-' + storageRevision, stateJSON);
-            } catch (e) {
-                console.error('Error attempting to store app state:', e);
-            }
-        }, persistDelayMs);
+        persistTimer = setTimeout(save, persistDelayMs);
     };
+
+    // Only ever saves changes: the state of a page where the editor has not
+    // been opened is the default state, not the saved session's
+    const saveUnsaved = () => !hasUnsavedChanges || save();
+
+    const onVisibilityChange = () => {
+        if (document.visibilityState === 'hidden') {
+            saveUnsaved();
+        }
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
+    window.addEventListener('pagehide', saveUnsaved);
 
     // Detached: the subscriptions outlive the component or scope they are
     // created in.
@@ -95,8 +126,13 @@ export function startLocalStoragePersistence(pinia: Pinia): () => void {
         useGlobalSonifyParametersStore(pinia).$onAction(({ after }) => after(schedulePersist), true)
     ];
 
-    return () => {
-        unsubscribers.forEach(unsubscribe => unsubscribe());
-        clearTimeout(persistTimer);
+    return {
+        saveUnsaved,
+        stop() {
+            unsubscribers.forEach(unsubscribe => unsubscribe());
+            document.removeEventListener('visibilitychange', onVisibilityChange);
+            window.removeEventListener('pagehide', saveUnsaved);
+            clearTimeout(persistTimer);
+        }
     };
 }

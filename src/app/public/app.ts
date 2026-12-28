@@ -5,11 +5,14 @@ import Editor from '../editor/Editor.vue';
 import Home from '../home/Home.vue';
 import Tutorial from '../home/Tutorial.vue';
 import App from '../App.vue';
+import '../fonts/roboto.css';
 import Highcharts from '../editor/core/highchartsSetup';
 import { ChartBridge } from '../editor/core/ChartBridge';
 import { startLocalStoragePersistence } from '../editor/store/store';
 import { removeFocusOutlineUnlessKeypress } from '../editor/core/utils/removeFocusOutline';
 import Announcer from '../editor/core/utils/Announcer';
+import { startAppUpdates, type AppUpdates } from '../offline/appUpdates';
+import { startConsent } from './consent';
 const routeAnnouncer = new Announcer();
 
 const router = createRouter({
@@ -66,13 +69,30 @@ const app = createApp(defineComponent({
             console.error('No element available for routing announcements.');
         }
     },
-    render: () => h(App)
+    render: () => h(App, { onUpdate: updateApp })
 }));
 
-// The editor's stores. Code outside components is handed this instance.
+// The app's stores. Code outside components is handed this instance.
 const pinia = createPinia();
 app.use(pinia);
-startLocalStoragePersistence(pinia);
+const persistence = startLocalStoragePersistence(pinia);
+let appUpdates: AppUpdates | undefined;
+
+// Change to the new version of the app. This reloads the page, which restores
+// the session from what is saved.
+function updateApp() {
+    if (persistence.saveUnsaved() || window.confirm(
+        'Your latest changes could not be saved in this browser, and updating will lose them. ' +
+        'To keep them, cancel, and save your project to a file with Save Project As in the Project menu. Update anyway?'
+    )) {
+        appUpdates?.update();
+    }
+}
+
+function onPageLoaded() {
+    appUpdates = startAppUpdates(pinia);
+    startConsent();
+}
 
 // Editor-wide singletons, available in all components as this.$chartBridge
 // and this.$announcer (typed in src/env.d.ts).
@@ -90,4 +110,14 @@ app.use(router);
 router.isReady().then(() => {
     document.title = router.currentRoute.value.meta.title;
     app.mount('#app');
+
+    // Only for the published app. Once the page has loaded, so that the
+    // downloads do not compete with the page's own for a slow connection.
+    if (import.meta.env.PROD) {
+        if (document.readyState === 'complete') {
+            onPageLoaded();
+        } else {
+            window.addEventListener('load', onPageLoaded, { once: true });
+        }
+    }
 });

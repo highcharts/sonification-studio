@@ -66,16 +66,23 @@ export function getChartStatistics(chart: Highcharts.Chart): string {
     return desc;
 }
 
+// Given instead of the API's message when Google Sheets cannot be reached
+export const noConnectionMessage = 'No connection';
+
 /**
  * Get the Google Sheets API's message from a Highcharts error message for a
  * failed Google Sheets request, e.g. 'API key not valid. Please pass a valid
  * API key.'. The data module formats these as "Request failed - <HTTP status>
- * \n<response body>". Returns null for other Highcharts errors.
+ * \n<response body>", with status 0 when there is no response, as without
+ * internet. Returns null for other Highcharts errors.
  */
 export function getGoogleSheetsErrorMessage(highchartsErrorMessage: string): string | null {
-    const prefix = /^Request failed - \d+ \n/.exec(highchartsErrorMessage);
+    const prefix = /^Request failed - (\d+) \n/.exec(highchartsErrorMessage);
     if (!prefix) {
         return null;
+    }
+    if (prefix[1] === '0') {
+        return noConnectionMessage;
     }
     try {
         const response = JSON.parse(highchartsErrorMessage.slice(prefix[0].length));

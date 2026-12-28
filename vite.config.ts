@@ -1,6 +1,7 @@
 /// <reference types="vitest/config" />
 import { defineConfig } from 'vite';
 import vue from '@vitejs/plugin-vue';
+import { offlineBuild } from './scripts/offline-build.mjs';
 
 // The app is served from versioned subdirectories on GitHub Pages
 // (docs/<version>/), so all asset URLs in the build are relative.
@@ -12,7 +13,7 @@ export default defineConfig({
         // which moves inline elements together (e.g. the logo and the title
         // in SEModalInfo's header).
         template: { compilerOptions: { whitespace: 'preserve' } }
-    })],
+    }), offlineBuild()],
     optimizeDeps: {
         // Only scan the app's entry point for dependencies to pre-bundle.
         // By default the dev server scans every HTML file in the project,
@@ -27,6 +28,6 @@ export default defineConfig({
     },
     test: {
         environment: 'jsdom',
-        include: ['test/**/*.test.ts']
+        include: ['test/**/*.test.{ts,mjs}']
     }
 });

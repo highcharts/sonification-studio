@@ -297,7 +297,7 @@
                             <p>{{ humanReadableErrorMessage }}</p>
                         </div>
 
-                        <p>
+                        <p v-if="!isOffline">
                             We were not able to link your Google Sheet. Please click below to start over.
                         </p>
 
@@ -324,6 +324,7 @@ import gsheetIcon from '../assets/Google_Sheets_logo.svg';
 import spinnerIcon from '../assets/circle-notch-solid.svg';
 import { mapStores } from 'pinia';
 import { GoogleSheetStatus, useDataStore } from '../store/modules/data';
+import { noConnectionMessage } from '../core/utils/chartUtils';
 
 export default defineComponent({
     components: {
@@ -361,6 +362,10 @@ export default defineComponent({
             get(): string { return this.dataStore.googleSheetErrorMessage; },
             set(val: string) { this.dataStore.setGoogleSheetErrorMessage(val); }
         },
+        // The setup is fine then, there is no need to start over
+        isOffline(): boolean {
+            return this.googleSheetErrorMessage === noConnectionMessage;
+        },
         humanReadableErrorMessage(): string {
             const src = this.googleSheetErrorMessage;
             if (
@@ -374,6 +379,9 @@ export default defineComponent({
             }
             if (src.indexOf('The caller does not have permission') > -1) {
                 return 'No access to spreadsheet. Please ensure you have followed the sharing steps before attempting to link your Google Sheet.';
+            }
+            if (this.isOffline) {
+                return 'We could not reach Google Sheets. Please check your internet connection, and reload the page when you are online again.';
             }
             return 'Please try again.';
         }

@@ -1,0 +1,130 @@
+/*
+    The app's service worker: stores the app in the browser when it is first
+    opened, and serves it from there after that, so it opens without internet
+    and does not wait for a slow connection.
+
+    Published as sw.js, next to the app's page. scripts/offline-build.mjs
+    writes it, with the build's id and files first:
+
+        const BUILD = { id: '...', files: ['assets/index-....js', ...] };
+
+    It is plain JavaScript in one file, as browsers run it as it is.
+
+    A new build does not replace the one in use on its own: its worker
+    installs, then waits until every tab of the app is closed, or the user
+    chooses to update (see src/app/offline/appUpdates.ts).
+*/
+
+/* global BUILD */
+
+// The app's page. The scope is the directory the app is published in, and
+// ends with a slash. Production answers 404 for index.html, so the page is
+// only ever requested as the directory.
+const PAGE = self.registration.scope;
+const ASSETS = PAGE + 'assets/';
+const FILES = new Set(BUILD.files.map((file) => new URL(file, PAGE).href));
+
+// Caches are shared by the whole origin: on GitHub Pages, by all published
+// versions of the app
+const CACHE_PREFIX = `sonification-studio ${PAGE} `;
+const CACHE = CACHE_PREFIX + BUILD.id;
+
+const PARALLEL_DOWNLOADS = 4;
+
+self.addEventListener('install', (event) => {
+    event.waitUntil(storeBuild());
+});
+
+self.addEventListener('activate', (event) => {
+    event.waitUntil(deleteOldBuilds().then(() => self.clients.claim()));
+});
+
+self.addEventListener('message', (event) => {
+    if (event.data === 'build-id') {
+        event.ports[0]?.postMessage(BUILD.id);
+    } else if (event.data === 'skip-waiting') {
+        event.waitUntil(self.skipWaiting());
+    }
+});
+
+self.addEventListener('fetch', (event) => {
+    const { request } = event;
+    if (request.method !== 'GET') {
+        return;
+    }
+    const url = new URL(request.url);
+    const file = url.origin + url.pathname;
+
+    if (request.mode === 'navigate') {
+        // Other pages in the scope, such as the studies, are not the app's
+        if (file === PAGE || file === PAGE + 'index.html') {
+            event.respondWith(getStored(PAGE).then((page) => page || fetch(request)));
+        }
+    } else if (FILES.has(file)) {
+        event.respondWith(getStored(file).then((stored) => stored || fetch(request)));
+    } else if (file.startsWith(ASSETS)) {
+        // Of another build, which a tab still has open
+        event.respondWith(caches.match(file, { ignoreVary: true }).then((stored) => stored || fetch(request)));
+    }
+});
+
+async function getStored(url) {
+    const cache = await caches.open(CACHE);
+    return cache.match(url, { ignoreVary: true });
+}
+
+// Store the build's page and files. If one of them fails, so does the
+// install, and the browser drops this worker. The files that were stored are
+// kept, so the next attempt only downloads the rest.
+async function storeBuild() {
+    const cache = await caches.open(CACHE);
+    const stored = new Set((await cache.keys()).map((request) => request.url));
+    const missing = [PAGE, ...FILES].filter((url) => !stored.has(url));
+
+    const storeNext = async () => {
+        for (let url = missing.shift(); url; url = missing.shift()) {
+            await cache.put(url, await download(url));
+        }
+    };
+    await Promise.all(Array.from({ length: PARALLEL_DOWNLOADS }, storeNext));
+}
+
+async function download(url) {
+    // The names of assets change with their contents, so any copy will do:
+    // the page has usually just loaded some of them
+    if (url.startsWith(ASSETS)) {
+        const response = await fetch(url).catch(() => null);
+        if (response && isFile(response)) {
+            return response;
+        }
+    }
+
+    // Other files keep their names, and the CDN in front of the production
+    // site can serve old copies of them (and old 404 responses) for days. It
+    // caches each query string separately, so a new one gets the current file.
+    const response = await fetch(`${url}?fresh=${Date.now()}`, { cache: 'no-store' });
+    if (url === PAGE) {
+        // A page that cannot be used for navigation, or of another build,
+        // e.g. while a release is being uploaded
+        if (!response.ok || response.redirected || !(await response.clone().text()).includes(BUILD.id)) {
+            throw new Error(`The page at ${url} is not that of build ${BUILD.id}`);
+        }
+    } else if (!isFile(response)) {
+        throw new Error(`Could not download ${url}: ${response.status}`);
+    }
+    return response;
+}
+
+// Some hosts and networks answer with a web page and status 200 instead of
+// the file
+function isFile(response) {
+    return response.ok && !response.headers.get('Content-Type')?.startsWith('text/html');
+}
+
+// Keep the build before this one: other tabs may still have it open, and load
+// images from it
+async function deleteOldBuilds() {
+    const others = (await caches.keys())
+        .filter((name) => name.startsWith(CACHE_PREFIX) && name !== CACHE);
+    await Promise.all(others.slice(0, -1).map((name) => caches.delete(name)));
+}

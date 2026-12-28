@@ -16,6 +16,12 @@
             >
                 v{{ version }}
             </span>
+            <span
+                v-if="appStatusStore.availableOffline"
+                id="offline-status"
+            >
+                Available offline
+            </span>
             © Copyright {{ year }} Highsoft AS - designed in collaboration with Georgia Institute of Technology
         </div>
     </footer>
@@ -23,6 +29,8 @@
 
 <script lang="ts">
 import { defineComponent } from 'vue';
+import { mapStores } from 'pinia';
+import { useAppStatusStore } from '../../offline/appStatus';
 import highchartsIcon from '../assets/highcharts-logo.svg';
 import { version } from '../../../../package.json';
 
@@ -31,6 +39,7 @@ export default defineComponent({
         return { highchartsIcon, version };
     },
     computed: {
+        ...mapStores(useAppStatusStore),
         year: () => new Date().getFullYear()
     }
 });
@@ -53,7 +62,7 @@ export default defineComponent({
         margin-bottom: 2px;
     }
 
-    #version-number {
+    #version-number, #offline-status {
         margin-right: 5px;
     }
 

@@ -13,6 +13,7 @@ import { useSeriesParametersStore } from '../../../src/app/editor/store/modules/
 import { useDataStore } from '../../../src/app/editor/store/modules/data';
 import { useGlobalSonifyParametersStore } from '../../../src/app/editor/store/modules/globalSonifyParameters';
 import { useViewStore } from '../../../src/app/editor/store/modules/view';
+import { useAppStatusStore } from '../../../src/app/offline/appStatus';
 // localStorage app state saved by master v1.1.1 after a set of UI changes
 import masterLocalStorageJSON from '../../fixtures/localstorage-v1.1.1.json?raw';
 
@@ -281,7 +282,7 @@ describe('App state', () => {
         });
 
         test('Saves the app state 2 seconds after the last non-view action', () => {
-            stop = startLocalStoragePersistence(pinia);
+            ({ stop } = startLocalStoragePersistence(pinia));
             const chartParams = useChartParametersStore(pinia);
 
             chartParams.setTitle('First');
@@ -300,7 +301,7 @@ describe('App state', () => {
         });
 
         test('Saves after actions on each non-view store', () => {
-            stop = startLocalStoragePersistence(pinia);
+            ({ stop } = startLocalStoragePersistence(pinia));
             const actions = [
                 () => useChartParametersStore(pinia).setTitle('A'),
                 () => useSeriesParametersStore(pinia).clearState(),
@@ -318,7 +319,7 @@ describe('App state', () => {
             const globalSonify = useGlobalSonifyParametersStore(pinia);
             globalSonify.addContext({ valueRange: null, inactive: false });
             const id = globalSonify.contexts[0].id;
-            stop = startLocalStoragePersistence(pinia);
+            ({ stop } = startLocalStoragePersistence(pinia));
 
             globalSonify.setContextParameter({ id, parameterName: 'volume', value: 30 });
             vi.advanceTimersByTime(2000);
@@ -328,7 +329,7 @@ describe('App state', () => {
         });
 
         test('Saves the state as it is when the timer fires', () => {
-            stop = startLocalStoragePersistence(pinia);
+            ({ stop } = startLocalStoragePersistence(pinia));
             useChartParametersStore(pinia).setTitle('A');
             vi.advanceTimersByTime(1000);
             // View changes do not restart the wait, but are saved with the rest
@@ -339,7 +340,7 @@ describe('App state', () => {
         });
 
         test('Does not save after view-only actions', () => {
-            stop = startLocalStoragePersistence(pinia);
+            ({ stop } = startLocalStoragePersistence(pinia));
             const view = useViewStore(pinia);
             view.triggerDataReactivity();
             view.triggerParameterReactivity();
@@ -354,7 +355,7 @@ describe('App state', () => {
                 throw error;
             });
             const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined);
-            stop = startLocalStoragePersistence(pinia);
+            ({ stop } = startLocalStoragePersistence(pinia));
 
             useDataStore(pinia).setToPlaceholderData();
             vi.advanceTimersByTime(2000);
@@ -366,7 +367,7 @@ describe('App state', () => {
         test('Keeps saving after the scope it was started in is disposed', () => {
             const scope = effectScope();
             scope.run(() => {
-                stop = startLocalStoragePersistence(pinia);
+                ({ stop } = startLocalStoragePersistence(pinia));
             });
             scope.stop();
 
@@ -376,7 +377,7 @@ describe('App state', () => {
         });
 
         test('Stops saving, and drops a pending save, when stopped', () => {
-            const stopPersistence = startLocalStoragePersistence(pinia);
+            const { stop: stopPersistence } = startLocalStoragePersistence(pinia);
             useChartParametersStore(pinia).setTitle('A');
             stopPersistence();
             vi.advanceTimersByTime(2000);
@@ -385,8 +386,49 @@ describe('App state', () => {
             expect(setItem).not.toHaveBeenCalled();
         });
 
+        test('Saves unsaved changes when the page is hidden or closed', () => {
+            ({ stop } = startLocalStoragePersistence(pinia));
+            const saveOn = (dispatch: () => void) => {
+                setItem.mockClear();
+                useChartParametersStore(pinia).setTitle('A');
+                dispatch();
+                expect(setItem).toHaveBeenCalledTimes(1);
+                vi.advanceTimersByTime(2000);
+                expect(setItem).toHaveBeenCalledTimes(1);
+            };
+            saveOn(() => window.dispatchEvent(new Event('pagehide')));
+            vi.spyOn(document, 'visibilityState', 'get').mockReturnValue('hidden');
+            saveOn(() => document.dispatchEvent(new Event('visibilitychange')));
+        });
+
+        test('Leaves the saved session alone without changes, as on pages without the editor', () => {
+            const persistence = startLocalStoragePersistence(pinia);
+            ({ stop } = persistence);
+            window.dispatchEvent(new Event('pagehide'));
+            expect(persistence.saveUnsaved()).toBe(true);
+            expect(setItem).not.toHaveBeenCalled();
+        });
+
+        test('Tells when saving fails, and when it works again', () => {
+            vi.spyOn(console, 'error').mockImplementation(() => undefined);
+            const persistence = startLocalStoragePersistence(pinia);
+            ({ stop } = persistence);
+            setItem.mockImplementation(() => {
+                throw new Error('Quota exceeded');
+            });
+            useChartParametersStore(pinia).setTitle('A');
+            expect(persistence.saveUnsaved()).toBe(false);
+            expect(useAppStatusStore(pinia).saveFailed).toBe(true);
+
+            // The changes are still unsaved: the next attempt saves them
+            setItem.mockRestore();
+            expect(persistence.saveUnsaved()).toBe(true);
+            expect(useAppStatusStore(pinia).saveFailed).toBe(false);
+            expect(JSON.parse(window.localStorage.getItem(key) as string).chartParametersStore.title).toBe('A');
+        });
+
         test('Only watches the given pinia', () => {
-            stop = startLocalStoragePersistence(pinia);
+            ({ stop } = startLocalStoragePersistence(pinia));
             useChartParametersStore(createPinia()).setTitle('A');
             vi.advanceTimersByTime(2000);
             expect(setItem).not.toHaveBeenCalled();
